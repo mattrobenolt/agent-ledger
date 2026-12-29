@@ -10,6 +10,7 @@
 
   outputs =
     inputs@{
+      self,
       flake-parts,
       nixpkgs,
       mattware,
@@ -22,6 +23,10 @@
         "aarch64-darwin"
       ];
 
+      flake.overlays.default = final: _prev: {
+        colophon = self.packages.${final.stdenv.hostPlatform.system}.colophon;
+      };
+
       perSystem =
         { system, ... }:
         let
@@ -29,9 +34,20 @@
             inherit system;
             overlays = [ mattware.overlays.default ];
           };
+          colophon = pkgs.callPackage ./nix/package.nix { };
         in
         {
           formatter = pkgs.nixfmt-tree;
+
+          packages = {
+            inherit colophon;
+            default = colophon;
+          };
+
+          apps.default = {
+            type = "app";
+            program = "${colophon}/bin/colo";
+          };
 
           devShells.default = pkgs.mkShell {
             packages = with pkgs; [
