@@ -21,9 +21,35 @@ from .spec import (
 )
 from .util import find_real_binary
 
+_LITERAL_KEY_PREFIXES = (
+    "key::",
+    "ssh-rsa ",
+    "ssh-ed25519 ",
+    "ecdsa-sha2-",
+    "sk-ssh-",
+    "sk-ecdsa-",
+)
 
-def _ssh_keygen() -> str:
+
+def _ssh_sign_program() -> str:
     return _git_config("gpg.ssh.program") or shutil.which("ssh-keygen") or "ssh-keygen"
+
+
+def _ssh_verify_program() -> str:
+    # Programs like 1Password's op-ssh-sign only implement `-Y sign`, not `-Y verify`.
+    return shutil.which("ssh-keygen") or "ssh-keygen"
+
+
+def is_literal_pubkey(value: str) -> bool:
+    return value.strip().startswith(_LITERAL_KEY_PREFIXES)
+
+
+def _normalize_literal_pubkey(value: str) -> str:
+    stripped = value.strip().removeprefix("key::").strip()
+    parts = stripped.split()
+    if len(parts) < 2:
+        raise ValueError(f"Invalid literal SSH public key: {value!r}")
+    return f"{parts[0]} {parts[1]}"
 
 
 def _git_config(key: str) -> str | None:
@@ -55,15 +81,14 @@ def _allowed_signers_config() -> str | None:
     return res.stdout.strip() if res.returncode == 0 and res.stdout.strip() else None
 
 
-def resolve_signing_key() -> Path | None:
-    explicit = os.environ.get("COLOPHON_SIGNING_KEY")
-    if explicit:
-        p = Path(explicit).expanduser()
-        return p if p.exists() else None
-
-    git_key = _git_config("user.signingkey")
-    if git_key:
-        p = Path(git_key).expanduser()
+def resolve_signing_key() -> Path | str | None:
+    """Return an on-disk key Path or a literal SSH public key string (for ssh-agent/1Password)."""
+    for raw in (os.environ.get("COLOPHON_SIGNING_KEY"), _git_config("user.signingkey")):
+        if not raw:
+            continue
+        if is_literal_pubkey(raw):
+            return _normalize_literal_pubkey(raw)
+        p = Path(raw).expanduser()
         if p.exists():
             return p
 
@@ -74,7 +99,9 @@ def resolve_signing_key() -> Path | None:
     return None
 
 
-def read_pubkey_line(signing_key: Path) -> str:
+def read_pubkey_line(signing_key: Path | str) -> str:
+    if isinstance(signing_key, str):
+        return _normalize_literal_pubkey(signing_key)
     if signing_key.suffix == ".pub":
         raw = signing_key.read_text(encoding="utf-8").strip()
     else:
@@ -147,30 +174,43 @@ def enrich_signer_from_allowed_signers(pubkey_line: str) -> str | None:
 def sign_statement(
     statement: dict[str, Any],
     *,
-    signing_key: Path | None = None,
+    signing_key: Path | str | None = None,
     payload_type: str = IN_TOTO_PAYLOAD_TYPE,
 ) -> dict[str, Any]:
     """Wrap an in-toto Statement in a DSSE envelope signed with OpenSSH SSHSIG over PAE bytes."""
-    key_path = signing_key or resolve_signing_key()
-    if not key_path:
+    key_ref = signing_key or resolve_signing_key()
+    if not key_ref:
         raise RuntimeError(
             "No SSH signing key found. Set COLOPHON_SIGNING_KEY or git user.signingkey."
         )
 
-    pubkey = read_pubkey_line(key_path)
+    pubkey = read_pubkey_line(key_ref)
     payload_bytes = canonical_json(statement)
     pae = dsse_pae(payload_type, payload_bytes)
+    sign_prog = _ssh_sign_program()
 
-    ssh_keygen = _ssh_keygen()
-    res = subprocess.run(
-        [ssh_keygen, "-Y", "sign", "-f", str(key_path), "-n", SSHSIG_NAMESPACE],
-        input=pae,
-        capture_output=True,
-        timeout=10,
-    )
+    if isinstance(key_ref, str):
+        # Literal pubkey string (1Password / ssh-agent): write temp .pub file like git does.
+        with tempfile.TemporaryDirectory() as td:
+            pub_file = Path(td) / "signing_key.pub"
+            pub_file.write_text(pubkey + "\n", encoding="utf-8")
+            res = subprocess.run(
+                [sign_prog, "-Y", "sign", "-f", str(pub_file), "-n", SSHSIG_NAMESPACE],
+                input=pae,
+                capture_output=True,
+                timeout=15,
+            )
+    else:
+        res = subprocess.run(
+            [sign_prog, "-Y", "sign", "-f", str(key_ref), "-n", SSHSIG_NAMESPACE],
+            input=pae,
+            capture_output=True,
+            timeout=15,
+        )
+
     if res.returncode != 0:
         raise RuntimeError(
-            f"ssh-keygen -Y sign failed: {res.stderr.decode('utf-8', errors='replace').strip()}"
+            f"{sign_prog} -Y sign failed: {res.stderr.decode('utf-8', errors='replace').strip()}"
         )
 
     sig_armored = res.stdout.strip()
@@ -207,7 +247,7 @@ def verify_dsse(envelope: dict[str, Any]) -> bool:
 
     principal = str(stmt.get("predicate", {}).get("actor", {}).get("principal") or "principal")
     pae = dsse_pae(payload_type, payload_bytes)
-    ssh_keygen = _ssh_keygen()
+    ssh_keygen = _ssh_verify_program()
 
     for sig_entry in sigs:
         if not isinstance(sig_entry, dict):

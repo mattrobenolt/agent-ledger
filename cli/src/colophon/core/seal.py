@@ -85,10 +85,23 @@ def seal_json(data: dict[str, Any], *, recipients: list[str]) -> str:
     return base64.b64encode(ct).decode("ascii")
 
 
+def _default_identity_path() -> Path | None:
+    explicit = os.environ.get("COLOPHON_IDENTITY")
+    if explicit:
+        p = Path(explicit).expanduser()
+        return p if p.is_file() else None
+    dedicated = Path("~/.config/colophon/seal.key").expanduser()
+    if dedicated.is_file():
+        return dedicated
+    key_ref = resolve_signing_key()
+    if isinstance(key_ref, Path) and key_ref.is_file():
+        return key_ref
+    return None
+
+
 def unseal_json(encoded: str, *, identity: Path | None = None) -> dict[str, Any] | None:
     """Attempt to decrypt a base64-encoded `age` ciphertext using a local SSH or X25519 key."""
-    explicit = os.environ.get("COLOPHON_IDENTITY")
-    key_path = identity or (Path(explicit).expanduser() if explicit else resolve_signing_key())
+    key_path = identity or _default_identity_path()
     if not key_path or not key_path.is_file():
         return None
 
