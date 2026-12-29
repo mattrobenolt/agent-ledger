@@ -989,6 +989,112 @@ def uninstall(bin_dir: str) -> None:
         click.echo(f"no colophon shims found in {target}")
 
 
+def _build_resume_command(agent: str | None, session_id: str) -> list[str] | None:
+    if agent in (None, "pi"):
+        return ["pi", "--session", session_id]
+    if agent == "claude":
+        return ["claude", "--resume", session_id]
+    if agent == "codex":
+        return ["codex", "resume", session_id]
+    return None
+
+
+@main.command("open")
+@click.argument("target")
+@click.option("--remote", default=None, help="Remote Colophon URL.")
+@click.option("--remote-only", is_flag=True, help="Bypass local cache.")
+@click.option("--dry-run", is_flag=True, help="Print the resume command without executing it.")
+@click.option("--json", "as_json", is_flag=True, help="Emit resolved launch command as JSON.")
+def open_session(
+    target: str,
+    remote: str | None,
+    remote_only: bool,
+    dry_run: bool,
+    as_json: bool,
+) -> None:
+    """Resume the agent session that created a commit, PR, issue, or entry."""
+    remote_url = remote or default_remote_url()
+    hashes, git_info, github_info = _resolve_target_hashes(target)
+
+    entry: dict[str, Any] | None = None
+    source = "cache"
+    with LedgerDB() as db:
+        if not remote_only:
+            for h in hashes:
+                found = db.lookup_hash(h)
+                if found:
+                    entry = found[0]
+                    break
+        if entry is None and remote_url and hashes:
+            res_map = remote_lookup(remote_url, hashes)
+            for h in hashes:
+                found = res_map.get(h, [])
+                if found:
+                    entry = found[0]
+                    source = "remote"
+                    env = entry.get("envelope")
+                    if isinstance(env, dict):
+                        db.put_entry(env, synced=True)
+                    break
+
+    if entry is None:
+        raise click.ClickException(f"No provenance record found for {target}")
+
+    rec = normalize_entry(
+        entry,
+        source=source,
+        git_info=git_info,
+        github_info=github_info,
+        deep_enrich=True,
+    )
+    session_id = rec.get("session")
+    if not session_id:
+        raise click.ClickException(
+            "Entry is sealed and could not be decrypted with your local key."
+        )
+
+    local = rec.get("local")
+    local_dict: dict[str, Any] = local if isinstance(local, dict) else {}
+    raw_unsealed = local_dict.get("unsealed")
+    unsealed: dict[str, Any] = raw_unsealed if isinstance(raw_unsealed, dict) else {}
+    raw_ext = rec.get("ext")
+    ext: dict[str, Any] = raw_ext if isinstance(raw_ext, dict) else {}
+    agent = str(unsealed.get("agent") or ext.get("agent") or "pi")
+    cmd = _build_resume_command(agent, str(session_id))
+    if not cmd:
+        raise click.ClickException(f"Unsupported agent harness for open: {agent}")
+
+    raw_pi = local_dict.get("pi")
+    pi_meta: dict[str, Any] = raw_pi if isinstance(raw_pi, dict) else {}
+    cwd = pi_meta.get("cwd")
+    rex_block = unsealed.get("rex_block")
+
+    payload = {
+        "target": target,
+        "agent": agent,
+        "session": str(session_id),
+        "cwd": cwd,
+        "rex_block": rex_block,
+        "command": cmd,
+    }
+    if as_json:
+        click.echo(json.dumps(payload, indent=2))
+        return
+    if dry_run:
+        if cwd:
+            click.echo(f"cd {cwd} && {' '.join(cmd)}")
+        else:
+            click.echo(" ".join(cmd))
+        return
+
+    binary = shutil.which(cmd[0])
+    if not binary:
+        raise click.ClickException(f"`{cmd[0]}` not found on PATH")
+    if cwd and Path(str(cwd)).is_dir():
+        os.chdir(str(cwd))
+    os.execv(binary, [binary, *cmd[1:]])
+
+
 @main.group("git")
 def git_group() -> None:
     """Git views enriched with Colophon provenance."""

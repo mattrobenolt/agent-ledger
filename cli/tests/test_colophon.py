@@ -629,6 +629,26 @@ def test_age_sealed_attestation_confidentiality(harness: Harness) -> None:
         assert owner_who[0]["local"]["unsealed"]["model"] == "gemini-4-neon"
         assert owner_who[0]["local"]["unsealed"]["rex_block"] == "block:01a2becf-test-rex-pane"
 
+        # colo open --json / --dry-run resolves the harness resume command without spawning it.
+        open_json = json.loads(
+            harness.run(
+                ["colo", "open", "linear:issue:SEC-1", "--remote", remote_url, "--json"],
+                agent=False,
+                extra={"COLOPHON_DB": str(owner_db)},
+            ).stdout
+        )
+        assert open_json["agent"] == "pi"
+        assert open_json["session"] == SESSION_ID
+        assert open_json["rex_block"] == "block:01a2becf-test-rex-pane"
+        assert open_json["command"] == ["pi", "--session", SESSION_ID]
+
+        open_dry = harness.run(
+            ["colo", "open", "linear:issue:SEC-1", "--remote", remote_url, "--dry-run"],
+            agent=False,
+            extra={"COLOPHON_DB": str(owner_db)},
+        ).stdout.strip()
+        assert open_dry.endswith(f"pi --session {SESSION_ID}")
+
         # --public simulates an external viewer even on the owner's own machine.
         public_who = json.loads(
             harness.run(
