@@ -632,6 +632,7 @@ def attest(
             model=None,
             provider=None,
             session_file=None,
+            rex_block=os.environ.get("REX_BLOCK") or None,
             host=os.uname().nodename,
             cwd=str(Path.cwd()),
         )

@@ -579,8 +579,12 @@ def test_age_sealed_attestation_confidentiality(harness: Harness) -> None:
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
 
     try:
-        # Sealed by default (no --seal flag needed).
-        harness.run(["colo", "attest", "linear:issue:SEC-1"], agent=True)
+        # Sealed by default (no --seal flag needed); captures orthogonal REX_BLOCK metadata too.
+        harness.run(
+            ["colo", "attest", "linear:issue:SEC-1"],
+            agent=True,
+            extra={"REX_BLOCK": "block:01a2becf-test-rex-pane"},
+        )
         harness.run(["colo", "sync", "--remote", remote_url], agent=False)
 
         # Stranger queries remote: signature verifies, but session/agent/model are sealed!
@@ -623,6 +627,7 @@ def test_age_sealed_attestation_confidentiality(harness: Harness) -> None:
         assert owner_who[0]["session"] == SESSION_ID
         assert owner_who[0]["local"]["unsealed"]["name"] == "steve"
         assert owner_who[0]["local"]["unsealed"]["model"] == "gemini-4-neon"
+        assert owner_who[0]["local"]["unsealed"]["rex_block"] == "block:01a2becf-test-rex-pane"
 
         # --public simulates an external viewer even on the owner's own machine.
         public_who = json.loads(

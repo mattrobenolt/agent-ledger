@@ -59,6 +59,8 @@ def record_attestation(
             secret_meta["name"] = ctx.agent_name
         if ctx.model:
             secret_meta["model"] = ctx.model
+        if ctx.rex_block:
+            secret_meta["rex_block"] = ctx.rex_block
         sealed_blob = seal_json(secret_meta, recipients=rcpts)
         public_session = None
 

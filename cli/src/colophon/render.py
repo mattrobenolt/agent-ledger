@@ -55,6 +55,8 @@ def render_who(target: str, records: list[dict[str, Any]]) -> None:
             summary = " · ".join(str(p) for p in parts if p)
             if summary:
                 tbl.add_row("actor", f"[cyan]{summary}[/cyan]")
+            if unsealed.get("rex_block"):
+                tbl.add_row("rex", f"[dim]{unsealed['rex_block']}[/dim]")
         elif isinstance(ext, dict):
             parts = [ext.get("agent"), ext.get("name"), ext.get("model")]
             summary = " · ".join(str(p) for p in parts if p)
@@ -110,6 +112,9 @@ def render_inspect(rec: dict[str, Any]) -> None:
     tbl.add_row("session", str(rec.get("session") or "(sealed)"))
 
     local = rec.get("local") or {}
+    unsealed = local.get("unsealed")
+    if isinstance(unsealed, dict) and unsealed.get("rex_block"):
+        tbl.add_row("rex", f"[dim]{unsealed['rex_block']}[/dim]")
     if local.get("signer_identity"):
         tbl.add_row("identity", f"{local['signer_identity']} [dim](allowed_signers)[/dim]")
     pi_meta = local.get("pi")

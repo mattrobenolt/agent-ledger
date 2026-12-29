@@ -16,6 +16,7 @@ class AgentContext:
     model: str | None
     provider: str | None
     session_file: str | None
+    rex_block: str | None
     host: str
     cwd: str
 
@@ -56,6 +57,7 @@ def detect_context(env: dict[str, str] | None = None) -> AgentContext | None:
     model = e.get("PI_MODEL") or e.get("AGENT_MODEL") or None
     provider = e.get("PI_PROVIDER") or e.get("AGENT_PROVIDER") or None
     session_file = e.get("PI_SESSION_FILE") or e.get("AGENT_SESSION_FILE") or None
+    rex_block = e.get("REX_BLOCK") or None
     host = socket.gethostname()
     try:
         cwd = str(Path.cwd())
@@ -69,6 +71,7 @@ def detect_context(env: dict[str, str] | None = None) -> AgentContext | None:
         model=model,
         provider=provider,
         session_file=session_file,
+        rex_block=rex_block,
         host=host,
         cwd=cwd,
     )
