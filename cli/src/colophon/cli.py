@@ -748,20 +748,56 @@ def doctor(as_json: bool) -> None:
         except Exception:
             remote_ok = False
 
+    seal_path = default_seal_key_path()
+    seal_pub = read_seal_public_key(seal_path)
+    needs_seal_key = isinstance(key_path, str) and not seal_pub
+    rcpts = resolve_recipients(pubkey)
+
     info = {
         "db_path": str(db_path),
         "remote": remote,
         "remote_ok": remote_ok,
         "server_info": server_info,
-        "signing_key": str(key_path) if key_path else None,
+        "signing_key": (
+            f"{str(key_path)[:32]}… (agent/1Password)"
+            if isinstance(key_path, str)
+            else (str(key_path) if key_path else None)
+        ),
         "signer": fp,
         "key_policy_ok": key_policy_ok,
+        "seal_key_path": str(seal_path),
+        "seal_public_key": seal_pub,
+        "needs_seal_key": needs_seal_key,
+        "recipients_count": len(rcpts),
     }
     if as_json:
         click.echo(json.dumps(info, indent=2))
     else:
         render_doctor(info)
-    ok = bool(key_path and pubkey and key_policy_ok is not False and remote_ok is not False)
+        if needs_seal_key and sys.stdin.isatty() and sys.stdout.isatty():
+            click.echo(
+                "\nYour SSH signing key is agent/1Password-backed (not on disk), so age cannot "
+                "decrypt sealed entries with it."
+            )
+            if click.confirm(f"Create a local age seal key at {seal_path} now?", default=True):
+                created_path, created_pub = generate_seal_key(seal_path)
+                seal_pub = created_pub
+                needs_seal_key = False
+                click.echo(f"\nCreated {created_path} (0600)")
+                click.echo("To decrypt entries from other machines, run this on each other host:")
+                click.echo(f"  colo keys add {created_pub}")
+        elif needs_seal_key:
+            click.echo(
+                "\nRun `colo keys init` to create a local age seal key, then run "
+                "`colo keys add <public-key>` on your other machines."
+            )
+    ok = bool(
+        key_path
+        and pubkey
+        and key_policy_ok is not False
+        and remote_ok is not False
+        and not needs_seal_key
+    )
     raise SystemExit(0 if ok else 1)
 
 
