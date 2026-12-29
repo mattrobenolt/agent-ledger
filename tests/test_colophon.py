@@ -575,6 +575,20 @@ def test_age_sealed_attestation_confidentiality(harness: Harness) -> None:
         assert owner_who[0]["session"] == SESSION_ID
         assert owner_who[0]["local"]["unsealed"]["name"] == "steve"
         assert owner_who[0]["local"]["unsealed"]["model"] == "gemini-4-neon"
+
+        # --public simulates an external viewer even on the owner's own machine.
+        public_who = json.loads(
+            harness.run(
+                ["colo", "who", "linear:issue:SEC-1", "--remote", remote_url, "--public", "--json"],
+                agent=False,
+            ).stdout
+        )
+        assert public_who[0]["source"] == "remote"
+        assert public_who[0]["verified"] is True
+        assert public_who[0]["sealed"] is True
+        assert public_who[0]["session"] is None
+        assert "unsealed" not in public_who[0]["local"]
+        assert "pi_session_file" not in public_who[0]["local"]
     finally:
         httpd.shutdown()
         httpd.server_close()

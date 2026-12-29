@@ -204,6 +204,7 @@ def normalize_entry(
     github_info: dict[str, Any] | None = None,
     include_envelope: bool = False,
     deep_enrich: bool = False,
+    public_only: bool = False,
 ) -> dict[str, Any]:
     """Uniform record shape for both local cache hits and remote ledger hits."""
     env = entry.get("envelope", entry)
@@ -227,7 +228,7 @@ def normalize_entry(
         if isinstance(pred.get("ext"), dict) and pred["ext"].get("agent")
         else None
     )
-    if is_sealed:
+    if is_sealed and not public_only:
         unsealed = unseal_json(sealed_raw)
         # Reject transplanted ciphertext whose bound subject digest does not match this statement.
         if unsealed and unsealed.get("subject") in (None, primary_hash):
@@ -237,12 +238,12 @@ def normalize_entry(
             if unsealed.get("agent"):
                 agent_type = str(unsealed["agent"])
 
-    if pubkey_line:
+    if pubkey_line and not public_only:
         identity = enrich_signer_from_allowed_signers(pubkey_line)
         if identity:
             local["signer_identity"] = identity
 
-    should_probe_pi = bool(session_id) and agent_type in (None, "pi")
+    should_probe_pi = (not public_only) and bool(session_id) and agent_type in (None, "pi")
     pi_meta = enrich_pi_session(session_id) if (deep_enrich and should_probe_pi) else None
     if pi_meta:
         local["pi"] = pi_meta
@@ -252,7 +253,7 @@ def normalize_entry(
         if pi_log:
             local["pi_session_file"] = pi_log
 
-    if git_info is None and deep_enrich:
+    if git_info is None and deep_enrich and not public_only:
         search_dirs = [str(Path.cwd())]
         if pi_meta and pi_meta.get("cwd"):
             search_dirs.insert(0, str(pi_meta["cwd"]))

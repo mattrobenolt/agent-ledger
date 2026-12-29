@@ -358,6 +358,12 @@ def main() -> None:
 @click.argument("target")
 @click.option("--remote", default=None, help="Remote Colophon URL (default: $COLOPHON_REMOTE).")
 @click.option("--remote-only", is_flag=True, help="Bypass local cache and query remote directly.")
+@click.option(
+    "--public",
+    "public_only",
+    is_flag=True,
+    help="Simulate an external viewer (remote only, no local unseal/pi/allowed_signers).",
+)
 @click.option("--include-envelope", is_flag=True, help="Include raw DSSE envelope in --json.")
 @click.option("--raw", is_flag=True, help="Print raw DSSE envelope + decoded statement only.")
 @click.option("--json", "as_json", is_flag=True, help="Emit JSON output.")
@@ -365,19 +371,21 @@ def who(
     target: str,
     remote: str | None,
     remote_only: bool,
+    public_only: bool,
     include_envelope: bool,
     raw: bool,
     as_json: bool,
 ) -> None:
     """Look up provenance for a commit, GitHub URL, owner/repo#num, URI, or digest."""
     remote_url = remote or default_remote_url()
+    skip_cache = remote_only or public_only
     hashes, git_info, github_info = _resolve_target_hashes(target)
 
     if raw:
         raw_entries: list[dict[str, Any]] = []
         seen_raw: set[str] = set()
         with LedgerDB() as db:
-            if not remote_only:
+            if not skip_cache:
                 for h in hashes:
                     for entry in db.lookup_hash(h):
                         if entry["id"] not in seen_raw:
@@ -414,7 +422,7 @@ def who(
     seen_ids: set[str] = set()
 
     with LedgerDB() as db:
-        if not remote_only:
+        if not skip_cache:
             for h in hashes:
                 for entry in db.lookup_hash(h):
                     if entry["id"] not in seen_ids:
@@ -426,6 +434,7 @@ def who(
                                 git_info=git_info,
                                 github_info=github_info,
                                 include_envelope=include_envelope,
+                                public_only=public_only,
                             )
                         )
 
@@ -444,7 +453,7 @@ def who(
                     if eid:
                         seen_ids.add(eid)
                     env = entry.get("envelope")
-                    if isinstance(env, dict):
+                    if isinstance(env, dict) and not public_only:
                         db.put_entry(env, synced=True)
                     records.append(
                         normalize_entry(
@@ -453,6 +462,7 @@ def who(
                             git_info=git_info,
                             github_info=github_info,
                             include_envelope=include_envelope,
+                            public_only=public_only,
                         )
                     )
 
@@ -473,6 +483,12 @@ def who(
 @click.argument("entry_ref")
 @click.option("--remote", default=None, help="Remote Colophon URL.")
 @click.option("--remote-only", is_flag=True, help="Bypass local cache.")
+@click.option(
+    "--public",
+    "public_only",
+    is_flag=True,
+    help="Simulate an external viewer (remote only, no local unseal/pi/allowed_signers).",
+)
 @click.option("--include-envelope", is_flag=True, help="Include raw DSSE envelope in --json.")
 @click.option("--raw", is_flag=True, help="Print raw DSSE envelope + decoded statement only.")
 @click.option("--json", "as_json", is_flag=True, help="Emit JSON output.")
@@ -480,6 +496,7 @@ def inspect(
     entry_ref: str,
     remote: str | None,
     remote_only: bool,
+    public_only: bool,
     include_envelope: bool,
     raw: bool,
     as_json: bool,
@@ -492,7 +509,7 @@ def inspect(
     if p.exists():
         entry = json.loads(p.read_text(encoding="utf-8"))
     else:
-        if not remote_only:
+        if not (remote_only or public_only):
             with LedgerDB() as db:
                 row = db.conn.execute(
                     "SELECT id, envelope_json, synced_at FROM entries WHERE id = ? OR id LIKE ? "
@@ -513,7 +530,7 @@ def inspect(
             entry = remote_get_entry(remote_url, entry_ref.lower())
             source = "remote"
             env = entry.get("envelope")
-            if isinstance(env, dict):
+            if isinstance(env, dict) and not public_only:
                 with LedgerDB() as db:
                     db.put_entry(env, synced=True)
 
@@ -536,7 +553,8 @@ def inspect(
         entry,
         source=source,
         include_envelope=include_envelope,
-        deep_enrich=True,
+        deep_enrich=not public_only,
+        public_only=public_only,
     )
     if as_json:
         click.echo(json.dumps(rec, indent=2))
