@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 from .db import LedgerDB, utc_now
 from .seal import seal_json
 from .signing import read_pubkey_line, resolve_signing_key, sign_statement
-from .spec import build_statement
+from .spec import build_statement, subject_hash
 from .sync import spawn_background_sync
 
 if TYPE_CHECKING:
@@ -27,8 +27,8 @@ def record_attestation(
     ctx: AgentContext,
     *,
     subject_uri: str,
-    alias_uris: list[str] | None = None,
-    alias_of_uri: str | None = None,
+    alias_uris: list[tuple[str, str]] | None = None,
+    relations: list[tuple[str, str]] | None = None,
     ext: dict[str, Any] | None = None,
     signing_key: Path | None = None,
     seal: bool | None = None,
@@ -49,7 +49,12 @@ def record_attestation(
     if should_seal:
         pubkey = read_pubkey_line(key_path)
         rcpts = recipients if recipients is not None else [pubkey, *_extra_recipients()]
-        secret_meta: dict[str, Any] = {"session": ctx.session_id, "agent": ctx.agent}
+        # Bind primary subject digest inside the encrypted JSON to prevent ciphertext transplant.
+        secret_meta: dict[str, Any] = {
+            "subject": subject_hash(subject_uri),
+            "session": ctx.session_id,
+            "agent": ctx.agent,
+        }
         if ctx.agent_name:
             secret_meta["name"] = ctx.agent_name
         if ctx.model:
@@ -68,7 +73,7 @@ def record_attestation(
         session_id=public_session,
         ts=utc_now(),
         alias_uris=alias_uris,
-        alias_of_uri=alias_of_uri,
+        relations=relations,
         sealed=sealed_blob,
         ext=public_ext or None,
     )

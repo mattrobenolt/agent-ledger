@@ -163,7 +163,8 @@ def normalize_entry(
     is_sealed = isinstance(sealed_raw, str) and bool(sealed_raw)
     if is_sealed:
         unsealed = unseal_json(sealed_raw)
-        if unsealed:
+        # Reject transplanted ciphertext whose bound subject digest does not match this statement.
+        if unsealed and unsealed.get("subject") in (None, primary_hash):
             local["unsealed"] = unsealed
             if not session_id and unsealed.get("session"):
                 session_id = str(unsealed["session"])
@@ -202,8 +203,8 @@ def normalize_entry(
         "ts": pred.get("ts"),
         "local": local,
     }
-    if pred.get("aliasOf"):
-        out["aliasOf"] = pred["aliasOf"]
+    if pred.get("relations"):
+        out["relations"] = pred["relations"]
     if pred.get("ext"):
         out["ext"] = pred["ext"]
     if include_envelope:

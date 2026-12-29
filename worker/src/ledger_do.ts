@@ -1,6 +1,11 @@
 /**
- * Durable Object backed by Cloudflare DO SQLite (for indexed opaque queries)
- * + R2 (for immutable, content-addressed DSSE entry archival).
+ * Durable Object backed by Cloudflare DO SQLite (direct exact-match index)
+ * + R2 (immutable, content-addressed DSSE entry archive).
+ *
+ * Security invariants:
+ * - No public /recent feed in production (DEBUG_FEED=1 only).
+ * - No by-signer listing or empty {} queries on /api/v1/index/retrieve.
+ * - No server-side relation traversal (clients traverse same-signer relations locally).
  */
 
 import { validateAndVerifyDsse, type DsseEnvelope } from "./dsse.ts";
@@ -34,7 +39,6 @@ export class LedgerDO {
   private ensureSchema(): void {
     if (this.initialized) return;
 
-    // Reset pre-opaque POC tables if migrating from principal/kind schema.
     const cols = this.sql
       .exec("PRAGMA table_info(entries)")
       .toArray()
@@ -47,7 +51,6 @@ export class LedgerDO {
       CREATE TABLE IF NOT EXISTS entries (
         id            TEXT PRIMARY KEY,
         primary_hash  TEXT NOT NULL,
-        alias_of      TEXT,
         signer        TEXT NOT NULL,
         session_id    TEXT NOT NULL,
         ts            TEXT NOT NULL,
@@ -62,7 +65,6 @@ export class LedgerDO {
       );
 
       CREATE INDEX IF NOT EXISTS idx_entries_session ON entries(session_id, ts DESC);
-      CREATE INDEX IF NOT EXISTS idx_entries_signer ON entries(signer, ts DESC);
       CREATE INDEX IF NOT EXISTS idx_entries_ts ON entries(ts DESC);
     `);
     this.initialized = true;
@@ -85,11 +87,10 @@ export class LedgerDO {
 
     this.sql.exec(
       `INSERT OR IGNORE INTO entries (
-         id, primary_hash, alias_of, signer, session_id, ts, envelope_json, ingested_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+         id, primary_hash, signer, session_id, ts, envelope_json, ingested_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
       id,
       hashes[0],
-      pred.aliasOf ?? null,
       signer,
       pred.session ?? "",
       pred.ts,
@@ -104,45 +105,25 @@ export class LedgerDO {
     return { ok: true, id };
   }
 
-  private lookupHash(hash: string): LogEntry[] {
+  /** Direct matches only — no server-side relation traversal. */
+  private lookupHashDirect(hash: string): LogEntry[] {
     if (!HEX64.test(hash)) return [];
-    const seenIds = new Set<string>();
-    const results: LogEntry[] = [];
-    const queue: string[] = [hash];
-    const visited = new Set<string>();
+    const rows = this.sql
+      .exec(
+        `SELECT e.id, e.envelope_json, e.ingested_at
+         FROM key_index k
+         JOIN entries e ON e.id = k.entry_id
+         WHERE k.lookup_hash = ?
+         ORDER BY e.ts DESC`,
+        hash,
+      )
+      .toArray() as Array<{ id: string; envelope_json: string; ingested_at: string }>;
 
-    while (queue.length > 0 && visited.size < 16) {
-      const cur = queue.shift()!;
-      if (visited.has(cur)) continue;
-      visited.add(cur);
-
-      const rows = this.sql
-        .exec(
-          `SELECT e.id, e.alias_of, e.envelope_json, e.ingested_at
-           FROM key_index k
-           JOIN entries e ON e.id = k.entry_id
-           WHERE k.lookup_hash = ?
-           ORDER BY e.ts DESC`,
-          cur,
-        )
-        .toArray() as Array<{ id: string; alias_of: string | null; envelope_json: string; ingested_at: string }>;
-
-      for (const r of rows) {
-        if (!seenIds.has(r.id)) {
-          seenIds.add(r.id);
-          results.push({
-            id: r.id,
-            envelope: JSON.parse(r.envelope_json) as DsseEnvelope,
-            ingestedAt: r.ingested_at,
-          });
-        }
-        if (r.alias_of && !visited.has(r.alias_of)) {
-          queue.push(r.alias_of);
-        }
-      }
-    }
-
-    return results;
+    return rows.map((r) => ({
+      id: r.id,
+      envelope: JSON.parse(r.envelope_json) as DsseEnvelope,
+      ingestedAt: r.ingested_at,
+    }));
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -185,41 +166,37 @@ export class LedgerDO {
       const body = (await request.json()) as {
         hashes?: string[];
         session?: string;
-        signer?: string;
         limit?: number;
       };
 
-      if (Array.isArray(body.hashes)) {
+      if (Array.isArray(body.hashes) && body.hashes.length > 0) {
         const results: Record<string, LogEntry[]> = {};
         for (const h of body.hashes.slice(0, 100)) {
           const norm = String(h).toLowerCase();
-          const found = this.lookupHash(norm);
+          const found = this.lookupHashDirect(norm);
           if (found.length > 0) results[norm] = found;
         }
         return jsonResponse({ results });
       }
 
-      const clauses: string[] = [];
-      const args: unknown[] = [];
-      if (body.session) {
-        clauses.push("(session_id = ? OR session_id LIKE ?)");
-        args.push(body.session, body.session + "%");
-      }
-      if (body.signer) {
-        clauses.push("signer = ?");
-        args.push(body.signer);
-      }
-      const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
-      const limit = Math.min(Number(body.limit || 50), 200);
-      args.push(limit);
+      if (typeof body.session === "string" && body.session.trim().length > 0) {
+        const sid = body.session.trim();
+        const limit = Math.min(Number(body.limit || 50), 200);
+        const rows = this.sql
+          .exec(
+            "SELECT id, envelope_json, ingested_at FROM entries WHERE session_id = ? OR session_id LIKE ? ORDER BY ts DESC LIMIT ?",
+            sid,
+            sid + "%",
+            limit,
+          )
+          .toArray() as Array<{ id: string; envelope_json: string; ingested_at: string }>;
 
-      const rows = this.sql
-        .exec(`SELECT id, envelope_json, ingested_at FROM entries ${where} ORDER BY ts DESC LIMIT ?`, ...args)
-        .toArray() as Array<{ id: string; envelope_json: string; ingested_at: string }>;
+        return jsonResponse({
+          entries: rows.map((r) => ({ id: r.id, envelope: JSON.parse(r.envelope_json), ingestedAt: r.ingested_at })),
+        });
+      }
 
-      return jsonResponse({
-        entries: rows.map((r) => ({ id: r.id, envelope: JSON.parse(r.envelope_json), ingestedAt: r.ingested_at })),
-      });
+      return jsonResponse({ error: "must provide non-empty hashes[] or session" }, 400);
     }
 
     if (request.method === "GET" && path === "/api/v1/log/recent") {

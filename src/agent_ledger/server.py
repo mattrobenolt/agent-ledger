@@ -7,7 +7,7 @@ import sqlite3
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import unquote, urlparse
 
 from .db import utc_now
 from .signing import ssh_pubkey_fingerprint, verify_dsse
@@ -134,56 +134,26 @@ class PublicLedgerStore:
         return _row_to_item(row) if row else None
 
     def lookup(self, h: str) -> list[dict[str, Any]]:
+        """Direct matches only — no server-side relation traversal."""
         if not is_hash64(h):
             return []
-        seen_ids: set[str] = set()
-        results: list[dict[str, Any]] = []
-        queue = [h]
-        visited: set[str] = set()
-
-        while queue and len(visited) < 16:
-            cur = queue.pop(0)
-            if cur in visited:
-                continue
-            visited.add(cur)
-            rows = self.conn.execute(
-                """
-                SELECT e.id, e.alias_of, e.envelope_json, e.ingested_at
-                FROM key_index k
-                JOIN entries e ON e.id = k.entry_id
-                WHERE k.lookup_hash = ?
-                ORDER BY e.ts DESC
-                """,
-                (cur,),
-            ).fetchall()
-            for r in rows:
-                if r["id"] not in seen_ids:
-                    seen_ids.add(r["id"])
-                    results.append(_row_to_item(r))
-                if r["alias_of"] and r["alias_of"] not in visited:
-                    queue.append(r["alias_of"])
-        return results
-
-    def query_index(
-        self,
-        *,
-        session: str | None = None,
-        signer: str | None = None,
-        limit: int = 50,
-    ) -> list[dict[str, Any]]:
-        clauses: list[str] = []
-        params: list[Any] = []
-        if session:
-            clauses.append("(session_id = ? OR session_id LIKE ?)")
-            params.extend([session, session + "%"])
-        if signer:
-            clauses.append("signer = ?")
-            params.append(signer)
-        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-        params.append(min(limit, 200))
         rows = self.conn.execute(
-            f"SELECT id, envelope_json, ingested_at FROM entries {where} ORDER BY ts DESC LIMIT ?",  # noqa: S608
-            params,
+            """
+            SELECT e.id, e.envelope_json, e.ingested_at
+            FROM key_index k
+            JOIN entries e ON e.id = k.entry_id
+            WHERE k.lookup_hash = ?
+            ORDER BY e.ts DESC
+            """,
+            (h,),
+        ).fetchall()
+        return [_row_to_item(r) for r in rows]
+
+    def query_session(self, session: str, *, limit: int = 50) -> list[dict[str, Any]]:
+        rows = self.conn.execute(
+            "SELECT id, envelope_json, ingested_at FROM entries "
+            "WHERE session_id = ? OR session_id LIKE ? ORDER BY ts DESC LIMIT ?",
+            (session, session + "%", min(limit, 200)),
         ).fetchall()
         return [_row_to_item(r) for r in rows]
 
@@ -207,9 +177,7 @@ def make_server(
             self.wfile.write(raw)
 
         def do_GET(self) -> None:
-            parsed = urlparse(self.path)
-            path = parsed.path
-            qs = parse_qs(parsed.query)
+            path = urlparse(self.path).path
 
             if path.startswith("/api/v1/log/entries/"):
                 eid = unquote(path.removeprefix("/api/v1/log/entries/")).lower()
@@ -221,8 +189,9 @@ def make_server(
                 return
 
             if path == "/api/v1/log/recent":
-                limit = min(int(qs.get("limit", ["50"])[0]), 200)
-                self._send_json({"entries": store.query_index(limit=limit)})
+                self._send_json(
+                    {"error": "public feed disabled; use POST /api/v1/index/retrieve"}, 404
+                )
                 return
 
             self._send_json({"error": "not found"}, 404)
@@ -254,7 +223,7 @@ def make_server(
 
             if parsed.path == "/api/v1/index/retrieve":
                 hashes = body.get("hashes")
-                if isinstance(hashes, list):
+                if isinstance(hashes, list) and len(hashes) > 0:
                     results = {}
                     for h in hashes[:100]:
                         hl = str(h).lower()
@@ -264,12 +233,13 @@ def make_server(
                     self._send_json({"results": results})
                     return
 
-                items = store.query_index(
-                    session=body.get("session"),
-                    signer=body.get("signer"),
-                    limit=int(body.get("limit", 50)),
-                )
-                self._send_json({"entries": items})
+                session = body.get("session")
+                if isinstance(session, str) and session.strip():
+                    items = store.query_session(session.strip(), limit=int(body.get("limit", 50)))
+                    self._send_json({"entries": items})
+                    return
+
+                self._send_json({"error": "must provide non-empty hashes[] or session"}, 400)
                 return
 
             self._send_json({"error": "not found"}, 404)

@@ -1,28 +1,33 @@
 # Agent Ledger Protocol Specification (v1)
 
-Agent Ledger is a public, tool-agnostic, cryptographically verifiable attribution log modeled after [Sigstore Rekor](https://docs.sigstore.dev/), [in-toto Statement v1](https://github.com/in-toto/attestation/blob/main/spec/v1/statement.md), and [DSSE](https://github.com/secure-systems-lab/dsse).
+Agent Ledger is a public, lookup-only, tool-agnostic attribution log built on [in-toto Statement v1](https://github.com/in-toto/attestation/blob/main/spec/v1/statement.md) and [DSSE](https://github.com/secure-systems-lab/dsse).
 
-It maps opaque artifacts (git commits, GitHub PRs/issues/comments, Linear issues/comments, etc.) to the agent session and human principal that produced them without exposing private repository names, titles, or content.
+It stores signed provenance claims keyed by hashed subject identifiers without storing repository names, commit messages, titles, or usernames on the server. Context and identity authorization are resolved client-side using whatever systems the caller already has access to.
 
-## 1. Blind-Indexed Subjects
+See [THREAT_MODEL.md](THREAT_MODEL.md) for privacy, trust, and security boundaries.
 
-Every artifact is identified by a canonical subject URI scoped to its originating system:
+## 1. Subject Identifiers
 
-| System | Canonical Subject URI |
-|---|---|
-| Git commit | `git:commit:<40-hex-sha>` |
-| Git patch-id | `git:patch:<40-hex-patch-id>` |
-| GitHub issue | `github:issue:<owner>/<repo>#<number>` (lowercase owner/repo) |
-| GitHub pull request | `github:pr:<owner>/<repo>#<number>` (lowercase owner/repo) |
-| GitHub comment / review | `github:comment:<owner>/<repo>#<number>:<fragment>` |
-| Linear issue | `linear:issue:<id>` |
-| Linear comment | `linear:comment:<id>` |
-| Arbitrary tool | `<system>:<type>:<opaque-id>` |
+Every artifact is identified by a canonical subject URI scoped to its originating system. Immutable provider identifiers are preferred as primary subjects; human-readable locators may be attached as secondary aliases.
 
-Before leaving the client, every subject URI is hashed to a blind key:
+| System | Canonical Subject URI | Notes |
+|---|---|---|
+| Git commit | `git:commit:<40-or-64-hex-sha>` | Immutable (SHA-1 or SHA-256 repos) |
+| Git patch-id | `git:patch:<40-hex-patch-id>` | Heuristic hint only (whitespace-insensitive) |
+| GitHub node | `github:node:<graphql-node-id>` | Preferred immutable GitHub ID |
+| GitHub issue / PR | `github:issue:<owner>/<repo>#<num>`, `github:pr:<owner>/<repo>#<num>` | Lowercase `owner/repo`; breaks on repo rename |
+| GitHub comment / review | `github:comment:<owner>/<repo>#<num>:<fragment>` | Secondary locator |
+| Linear UUID | `linear:uuid:<uuid>` | Preferred immutable Linear ID |
+| Arbitrary tool | `<system>:<type>:<opaque-id>` | Tool-defined canonical form |
+
+Subject URIs are hashed before leaving the client:
 
 ```
+# Public namespace:
 digest.sha256 = lowercase_hex(SHA-256(UTF-8(subject_uri)))
+
+# Optional private namespace (when AGENT_LEDGER_NAMESPACE_KEY is set):
+digest.sha256 = lowercase_hex(HMAC-SHA256(namespace_key, UTF-8(subject_uri)))
 ```
 
 ## 2. in-toto Statement v1 Payload
@@ -31,36 +36,32 @@ digest.sha256 = lowercase_hex(SHA-256(UTF-8(subject_uri)))
 {
   "_type": "https://in-toto.io/Statement/v1",
   "subject": [
-    { "name": "primary", "digest": { "sha256": "<64-hex sha256(subject_uri)>" } },
-    { "name": "alias",   "digest": { "sha256": "<64-hex sha256(git:patch:...)>" } }
+    { "name": "primary", "digest": { "sha256": "<64-hex>" } },
+    { "name": "hint:patch", "digest": { "sha256": "<64-hex>" } }
   ],
   "predicateType": "https://agent-ledger.dev/provenance/v1",
   "predicate": {
-    "kind": "git.commit",
-    "actor": {
-      "principal": "github:mattrobenolt",
-      "agent": "pi",
-      "name": "steve",
-      "model": "gemini-4-neon",
-      "session": "01a2bed0-17d6-73af-a989-4ce2a8ed5504"
-    },
-    "aliasOf": "<optional 64-hex prior subject sha256>",
     "ts": "2026-12-28T23:00:00Z",
+    "session": "<optional opaque session GUID>",
+    "relations": [
+      { "type": "squashed_from", "digest": "<64-hex prior subject>" }
+    ],
+    "sealed": "<optional age-armored ciphertext>",
     "ext": {}
   }
 }
 ```
 
-- `subject[]`: one or more blind-hashed `{ name, digest: { sha256 } }` entries. Every digest is indexed for lookup.
-- `predicate.kind`: free-form dotted string (`git.commit`, `github.pr`, `github.issue`, `github.comment`, `linear.comment`, etc.).
-- `predicate.actor.principal`: namespaced identity of the signer:
-  - `github:<username>` — verified against `https://github.com/<username>.keys` and GitHub SSH signing keys.
-  - `ssh:<sha256-fingerprint>` — self-certifying; verified directly against the signing public key.
-- `predicate.aliasOf`: optional 64-hex blind key of a prior artifact this artifact supersedes (amend, rebase, cherry-pick, squash).
+- `subject[]`: one or more `{ name, digest: { sha256 } }` entries. `primary` is the artifact; `hint:*` entries (such as `hint:patch`) are heuristic hints, not cryptographic equivalence.
+- `predicate.ts`: signer-asserted RFC3339 UTC timestamp (required). Servers also record a witnessed `ingestedAt` timestamp.
+- `predicate.session`: optional opaque session GUID (omitted when `--seal` is active).
+- `predicate.relations`: optional list of typed predecessor links (`amended_from`, `rebased_from`, `cherry_picked_from`, `squashed_from`). Supports N-to-1 rewrites (such as squash merges). **Servers do not traverse `relations`.** Clients traverse `relations` only within the same verified signer (or explicitly trusted countersigners) with bounded depth and cycle detection.
+- `predicate.sealed`: optional ASCII-armored `age` ciphertext for personal/single-owner confidentiality. The encrypted JSON MUST include `"subject": "<primary 64-hex>"` so verifiers reject ciphertext transplanted onto another statement. Native `age` X25519 keys are recommended over SSH recipients to avoid recipient key-tag leakage.
+- `predicate.ext`: optional opt-in public metadata (e.g., `agent`, `model`).
 
 ## 3. DSSE Envelope & Signing
 
-The in-toto Statement is wrapped in a standard [DSSE](https://github.com/secure-systems-lab/dsse) envelope:
+The in-toto Statement is serialized as canonical UTF-8 JSON (lexicographically sorted object keys, no extraneous whitespace) and wrapped in a standard DSSE envelope:
 
 ```json
 {
@@ -75,21 +76,20 @@ The in-toto Statement is wrapped in a standard [DSSE](https://github.com/secure-
 }
 ```
 
-The signed bytes follow DSSE Pre-Authentication Encoding (PAE):
+- Signed bytes use exact DSSE Pre-Authentication Encoding (PAE):
+  `"DSSEv1 " + len(payloadType) + " " + payloadType + " " + len(payloadBytes) + " " + payloadBytes`
+- v1 requires exactly one signature per envelope.
+- For SSH signing, `signature_bytes` is OpenSSH `SSHSIG` (`ssh-keygen -Y sign -n agent-ledger`, namespace pinned to `agent-ledger`, algorithms `ssh-ed25519`, `rsa-sha2-512`, or `rsa-sha2-256`).
+- Because DSSE PAE does not cover `keyid`, verifiers MUST derive the signer public key strictly from the verified `SSHSIG` blob and reject any envelope where `keyid` does not match byte-for-byte.
+- A valid signature proves only that the signing key made this claim. Clients MUST verify key authorization against the artifact's actual author (e.g. git commit signer, GitHub `ssh_signing_keys` / `.keys`, or `~/.ssh/allowed_signers`) and present conflicting claims separately rather than picking a winner.
+- Entry ID is `lowercase_hex(SHA-256(canonical_json(dsse_envelope)))`.
 
-```
-PAE(payloadType, payloadBytes) =
-  "DSSEv1 " + len(payloadType) + " " + payloadType + " " + len(payloadBytes) + " " + payloadBytes
-```
+## 4. Public HTTP API (Lookup-Only)
 
-For SSH signing, `signature_bytes` is the armored OpenSSH `SSHSIG` output of `ssh-keygen -Y sign -n agent-ledger` over the PAE bytes. Additional signature formats (minisign, PGP, Sigstore Fulcio/OIDC) fit into `signatures[]` without changing the envelope or API.
-
-Each entry's immutable content ID is `lowercase_hex(SHA-256(canonical_json(dsse_envelope)))`.
-
-## 4. Public HTTP API (Rekor-shaped)
-
-- `POST /api/v1/log/entries` — Submit a DSSE envelope (or `{ "entries": [...] }`). Server verifies DSSE signature + principal key ownership, archives raw JSON immutably in R2 (`v1/entries/<id>.json`), and indexes in Durable Object SQLite.
-- `GET /api/v1/log/entries/:id` — Fetch a single DSSE entry by content hash.
-- `POST /api/v1/index/retrieve` — Query by `{ "hashes": [...] }` (batch up to 100, follows `aliasOf` chains) or `{ "session"?, "principal"?, "name"?, "kind"?, "limit"? }`.
-- `GET /api/v1/log/recent` — Global recent stream (`?limit=50&kind=...`).
-- `GET /` — Public web explorer with client-side SHA-256 lookup hashing.
+- `POST /api/v1/log/entries` — Submit a DSSE envelope (or `{ "entries": [...] }`, max 100). Server verifies the DSSE signature, archives raw JSON immutably in R2 (`v1/entries/<id>.json`), records witnessed `ingestedAt`, and indexes `subject[].digest.sha256` and optional `session` in Durable Object SQLite.
+- `GET /api/v1/log/entries/:id` — Fetch one immutable DSSE entry (`Cache-Control: public, max-age=31536000, immutable`).
+- `POST /api/v1/index/retrieve` — Exact-match direct lookup only (no server-side graph traversal, no `signer` listing, rejects empty `{}`):
+  - `{ "hashes": ["..."] }` (up to 100 64-hex digests) → `{ "results": { "<hash>": [entry, ...] } }`
+  - `{ "session": "<exact-or-prefix>", "limit"?: 50 }` → `{ "entries": [entry, ...] }`
+- `GET /api/v1/log/recent` — Disabled in production (`404`); enabled only when `DEBUG_FEED=1` in dev.
+- `GET /` — Minimal lookup-only web UI (hashes lookup inputs client-side with WebCrypto SHA-256).

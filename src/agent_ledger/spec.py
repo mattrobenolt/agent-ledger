@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import hmac
 import json
+import os
 import re
 from typing import Any
 
@@ -20,8 +22,12 @@ _REPO_REF_RE = re.compile(r"^(?P<repo>[^/\s]+/[^#\s]+)#(?P<num>\d+)(?::(?P<frag>
 
 
 def subject_hash(subject_uri: str) -> str:
-    """Return the 64-char lowercase hex SHA-256 blind key for a canonical subject URI."""
-    return hashlib.sha256(subject_uri.encode("utf-8")).hexdigest()
+    """Return the 64-hex digest for a canonical subject URI (HMAC if namespace key is set)."""
+    ns_key = os.environ.get("AGENT_LEDGER_NAMESPACE_KEY")
+    raw = subject_uri.encode("utf-8")
+    if ns_key:
+        return hmac.new(ns_key.encode("utf-8"), raw, hashlib.sha256).hexdigest()
+    return hashlib.sha256(raw).hexdigest()
 
 
 def is_hash64(value: str) -> bool:
@@ -119,27 +125,29 @@ def build_statement(
     subject_uri: str,
     ts: str,
     session_id: str | None = None,
-    alias_uris: list[str] | None = None,
-    alias_of_uri: str | None = None,
+    alias_uris: list[tuple[str, str]] | None = None,
+    relations: list[tuple[str, str]] | None = None,
     sealed: str | None = None,
     ext: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Build an in-toto Statement v1 with blind-hashed subjects and optional plain/sealed fields."""
+    """Build an in-toto Statement v1 with hashed subjects, typed relations, and optional sealing."""
     subjects: list[dict[str, Any]] = [
         {"name": "primary", "digest": {"sha256": subject_hash(subject_uri)}}
     ]
     seen = {subjects[0]["digest"]["sha256"]}
-    for uri in alias_uris or []:
+    for name, uri in alias_uris or []:
         h = subject_hash(uri)
         if h not in seen:
             seen.add(h)
-            subjects.append({"name": "alias", "digest": {"sha256": h}})
+            subjects.append({"name": name, "digest": {"sha256": h}})
 
     predicate: dict[str, Any] = {"ts": ts}
     if session_id:
         predicate["session"] = session_id
-    if alias_of_uri:
-        predicate["aliasOf"] = subject_hash(alias_of_uri)
+    if relations:
+        predicate["relations"] = [
+            {"type": rel_type, "digest": subject_hash(uri)} for rel_type, uri in relations
+        ]
     if sealed:
         predicate["sealed"] = sealed
     if ext:

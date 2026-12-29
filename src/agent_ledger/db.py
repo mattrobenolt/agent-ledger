@@ -143,37 +143,21 @@ class LedgerDB:
         return eid
 
     def lookup_hash(self, lookup_hash: str) -> list[dict[str, Any]]:
+        """Direct matches only — clients traverse same-signer relations explicitly."""
         h = lookup_hash.lower()
         if not is_hash64(h):
             return []
-
-        seen_ids: set[str] = set()
-        results: list[dict[str, Any]] = []
-        queue = [h]
-        visited: set[str] = set()
-
-        while queue and len(visited) < 16:
-            cur = queue.pop(0)
-            if cur in visited:
-                continue
-            visited.add(cur)
-            rows = self.conn.execute(
-                """
-                SELECT e.id, e.alias_of, e.envelope_json, e.synced_at
-                FROM key_index k
-                JOIN entries e ON e.id = k.entry_id
-                WHERE k.lookup_hash = ?
-                ORDER BY e.ts DESC
-                """,
-                (cur,),
-            ).fetchall()
-            for r in rows:
-                if r["id"] not in seen_ids:
-                    seen_ids.add(r["id"])
-                    results.append(_row_to_entry(r))
-                if r["alias_of"] and r["alias_of"] not in visited:
-                    queue.append(r["alias_of"])
-        return results
+        rows = self.conn.execute(
+            """
+            SELECT e.id, e.envelope_json, e.synced_at
+            FROM key_index k
+            JOIN entries e ON e.id = k.entry_id
+            WHERE k.lookup_hash = ?
+            ORDER BY e.ts DESC
+            """,
+            (h,),
+        ).fetchall()
+        return [_row_to_entry(r) for r in rows]
 
     def pending_sync(self, *, limit: int = 100) -> list[dict[str, Any]]:
         rows = self.conn.execute(

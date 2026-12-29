@@ -1,70 +1,61 @@
 # Threat Model
 
-This document defines the privacy and integrity boundaries of Agent Ledger.
+This document defines the privacy, integrity, and trust boundaries of Agent Ledger.
 
 ## Actors
 
 - **Public observer**: Any party that can query the public ledger API without repository or session access.
-- **Contextual verifier**: A colleague, CI job, or browser extension that already holds a subject identifier (such as a commit SHA or pull request URL) and a signer identity (such as a GitHub username).
-- **Session owner**: The operator who holds the local SSH private key and local agent session logs.
+- **Malicious attester**: Any party with a valid SSH key that submits forged, conflicting, or poisoned claims to the public write endpoint.
+- **Contextual verifier**: A colleague, CI job, or browser extension that already holds a subject identifier and an author identity.
+- **Session owner**: The operator who holds the local SSH/age private key and local agent session logs.
 - **Ledger operator**: The host of the Cloudflare Worker, Durable Object index, and R2 archive.
 
-## Public Data Surface
+## Guarantees vs. Non-Guarantees
 
-Every ledger entry is a signed DSSE envelope containing an in-toto Statement v1.
-
-- `subject[].digest.sha256`: SHA-256 hashes of canonical subject URIs (`git:commit:<sha>`, `git:patch:<id>`, `github:pr:<owner>/<repo>#<num>`, `linear:issue:<id>`).
-- `predicate.ts`: UTC timestamp at attestation time.
-- `predicate.session`: Optional opaque session identifier. Omitted when `--seal` is active.
-- `predicate.aliasOf`: Optional SHA-256 hash of a superseded subject.
-- `predicate.sealed`: Optional `age`-encrypted ciphertext containing `{ session, agent, name, model }`.
-- `predicate.ext`: Optional opt-in public metadata (for example `agent` and `model` when `AGENT_LEDGER_PUBLIC_META=1`).
-- `signatures[].keyid` and `signatures[].sig`: OpenSSH public key and `SSHSIG` signature over DSSE PAE bytes.
-
-Repository names, commit messages, file paths, issue titles, and usernames never enter the public ledger.
+- **What a valid signature proves**: Only that the holder of a specific public key signed a specific provenance claim at or before `ingestedAt`.
+- **What a valid signature does NOT prove**: Repository write access, true authorship, agent participation, or truthfulness. Clients MUST bind the verified signing key to the artifact's actual author (for example the git commit signer or GitHub PR author) and display conflicting claims separately.
+- **Timestamps**: `predicate.ts` is self-asserted by the signer. `ingestedAt` is witnessed by the ledger operator.
 
 ## Threats and Mitigations
 
-### 1. Activity-stream scraping and work-schedule profiling
+### 1. Activity-stream scraping and signer enumeration
 
-**Risk**: An SSH public key is linkable to a GitHub account via `github.com/<user>.keys`. If the ledger exposes a global feed, an observer can scrape timestamps and entry counts to reconstruct work schedules.
+**Risk**: An SSH public key is linkable to a GitHub account via `github.com/<user>.keys`. Any public global feed or by-signer query lets an observer reconstruct a user's work schedule and entry volume.
 
-**Mitigation**: The production Worker disables `GET /api/v1/log/recent` (`HTTP 404`) unless `DEBUG_FEED=1` is set in development. Public queries require exact knowledge of a subject hash, session ID, or entry ID.
+**Mitigation**: Production disables `GET /api/v1/log/recent` (`HTTP 404`) and does not expose `signer` queries or empty `{}` queries on `POST /api/v1/index/retrieve`. Lookups require exact subject hashes or an explicit session capability.
 
-### 2. Cross-artifact session correlation
+### 2. Provenance grafting and `relations` poisoning
 
-**Risk**: Plaintext `predicate.session` allows a party that holds two entries to determine that both came from the same agent session. UUIDv7 session IDs also encode creation timestamps.
+**Risk**: A malicious attester submits an entry referencing another user's commit hash in `subject[]` or `relations[]` to hijack or contaminate lookups.
 
-**Mitigation**: Tools and users choose their visibility mode per entry. When session confidentiality is required, `--seal` (or `AGENT_LEDGER_SEAL=1`) encrypts `session`, `agent`, `name`, and `model` with `age` to the signer SSH key and any configured team recipient keys. External verifiers still verify the DSSE signature without seeing the session ID.
+**Mitigation**: The server never traverses `relations[]` and returns direct matches only. Clients traverse `relations[]` strictly within the same verified signer (or explicitly trusted countersigners) with bounded depth and cycle detection. Conflicting claims from distinct signers are returned separately.
 
-### 3. Dictionary probing on low-entropy subjects
+### 3. Probing low-entropy subjects
 
-**Risk**: Git commit SHAs have 160 bits of entropy and resist brute force. Sequential identifiers such as `github:pr:org/private-repo#1..10000` have low entropy. An observer who already knows a private repository name can probe hashes against `POST /api/v1/index/retrieve` to learn which pull request numbers have agent attestations.
+**Risk**: Unsalted `SHA-256` of sequential identifiers such as `github:pr:org/private-repo#1..10000` is a public membership test, not confidential hashing. A hit returns the DSSE envelope containing the signer public key, which can be matched to a GitHub account, and reveals that PR number N has an attestation.
 
-**Mitigation**: Accepted as a known trade-off of unsalted public lookup in the v1 POC. No titles, diffs, or authors leak from a hash hit. Future hardening options are per-IP rate limiting on `/api/v1/index/retrieve` or VRF/OPRF-blinded lookups (CONIKS / Key Transparency style) for private namespaces.
+**Mitigation**: Immutable high-entropy identifiers (`git:commit:<sha>`, GitHub GraphQL node IDs, Linear UUIDs) are preferred. For private namespaces that require probing resistance, clients can key hashes with `HMAC-SHA256` using a shared secret (`AGENT_LEDGER_NAMESPACE_KEY`).
 
-### 4. Attribution forgery and spoofing
+### 4. Session correlation and `age` sealing limits
 
-**Risk**: An attacker submits fake attestations claiming that another user or agent authored a commit or pull request.
+**Risk**: Plaintext `predicate.session` allows correlation across artifacts held by the same viewer and exposes UUIDv7 creation timestamps. When `--seal` is used with SSH recipients, `age` stanzas expose a 4-byte recipient key tag and recipient count, and ciphertext could be copied into another statement.
 
-**Mitigation**: Every entry is signed over DSSE PAE bytes using OpenSSH `SSHSIG`. The Worker rejects invalid signatures on ingest. Clients bind the opaque signing key to a human identity locally via `agent-ledger verify <entry> --github-user <user>` or `~/.ssh/allowed_signers`.
+**Mitigation**: Tools choose per-entry between plain `session` and `--seal`. Sealed payloads embed `"subject": "<primary 64-hex>"` inside the encrypted JSON so clients reject transplanted ciphertext. `age` sealing is designed for personal/single-owner confidentiality (not team key management), and native `age` X25519 keys are recommended to avoid SSH key-tag leakage.
 
-### 5. Ledger operator tampering or silent deletion
+### 5. Key rotation and revocation
 
-**Risk**: A malicious or compromised ledger operator deletes entries or serves different views to different clients.
+**Risk**: GitHub `.keys` and `ssh_signing_keys` return only currently active keys. Rotating or revoking a key breaks verification of older entries, and a compromised key can backdate `predicate.ts`.
 
-**Mitigation**: Signed DSSE envelopes prevent silent modification of entry content because clients verify signatures independently. Preventing silent deletion or equivocation is out of scope for the v1 POC. The planned path is appending opaque entry IDs to a C2SP `tlog-tiles` Merkle log in R2 and serving inclusion proofs.
+**Mitigation**: The server records witnessed `ingestedAt`. Clients check both GitHub `ssh_signing_keys` and `.keys` (plus local `~/.ssh/allowed_signers`). Historical key-validity windows and revocation lists are deferred past v1 POC.
 
-### 6. Storage and write abuse
+### 6. Ledger operator trust and query leakage
 
-**Risk**: A public write endpoint can be flooded with valid self-signed entries.
+**Risk**: The ledger operator sees lookup batches, client IPs, and timing, and could theoretically delete or withhold entries.
 
-**Mitigation**: Deferred during the POC phase. Because every write carries a verified `signer` fingerprint, per-signer rate limiting in `LedgerDO` can be added without introducing accounts or API keys.
+**Mitigation**: Signed DSSE envelopes prevent silent modification of entry content. Query-log minimization is an operational requirement. Cryptographic protection against silent deletion or equivocation (via C2SP `tlog-tiles` Merkle inclusion proofs in R2) is deferred past v1 POC.
 
-## Enrichment Boundary
+### 7. Sybil write abuse
 
-Enrichment runs strictly on the client using data the caller already controls:
+**Risk**: SSH keys are free to generate, so per-key quotas alone do not stop Sybil flooding of a public write endpoint.
 
-- **Git**: Local `git` provides repository name, commit author, subject, and diff.
-- **GitHub / browser extension**: Verifies the entry signing key against `github.com/<author>.keys`.
-- **Session owner**: Decrypts `predicate.sealed` with the local SSH private key and resolves `session` against local `~/.pi/agent/sessions/*.jsonl` logs.
+**Mitigation**: Deferred during the POC phase. Production hardening requires IP/ASN rate limiting, payload size caps, or proof-of-work/identity gates at the edge.

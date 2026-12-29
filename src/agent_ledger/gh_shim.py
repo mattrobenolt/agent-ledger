@@ -147,7 +147,7 @@ def _record_pr_merge(real_gh: str, args: list[str], ctx: AgentContext) -> None:
     record_attestation(
         ctx,
         subject_uri=git_commit_uri(merge_sha),
-        alias_of_uri=pr_uri,
+        relations=[("squashed_from", pr_uri)],
     )
 
 

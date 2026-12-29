@@ -1,7 +1,6 @@
 /**
  * DSSE (Dead Simple Signing Envelope) + opaque in-toto Statement v1 verification.
- * Zero external identity lookups: the ledger verifies cryptographic signature validity
- * and indexes by blind subject hashes, session GUID, and opaque signer fingerprint.
+ * v1 enforces exactly one signature and derives the signer strictly from the verified SSHSIG blob.
  */
 
 import { base64ToBytes, canonicalJson, sha256Hex, sshPubkeyFingerprint, verifySshSig } from "./sshsig.ts";
@@ -26,11 +25,16 @@ export interface InTotoSubject {
   digest: { sha256: string; [alg: string]: string };
 }
 
+export interface ProvenanceRelation {
+  type: string;
+  digest: string;
+}
+
 export interface OpaquePredicate {
-  session?: string;
-  aliasOf?: string;
-  sealed?: string;
   ts: string;
+  session?: string;
+  relations?: ProvenanceRelation[];
+  sealed?: string;
   ext?: Record<string, unknown>;
 }
 
@@ -77,9 +81,9 @@ export async function validateAndVerifyDsse(
   if (
     typeof envelope.payload !== "string" ||
     !Array.isArray(envelope.signatures) ||
-    envelope.signatures.length === 0
+    envelope.signatures.length !== 1
   ) {
-    return { ok: false, error: "missing payload or signatures" };
+    return { ok: false, error: "v1 requires payload and exactly one signature" };
   }
 
   let payloadBytes: Uint8Array;
@@ -111,38 +115,43 @@ export async function validateAndVerifyDsse(
   if (!pred?.ts) {
     return { ok: false, error: "missing predicate.ts" };
   }
-  if (pred.aliasOf && !HEX64.test(pred.aliasOf)) {
-    return { ok: false, error: "predicate.aliasOf must be 64-hex" };
-  }
-
-  const pae = dssePae(envelope.payloadType, payloadBytes);
-  let verifiedSigner: string | null = null;
-
-  for (const sigEntry of envelope.signatures) {
-    if (!sigEntry?.keyid || !sigEntry?.sig) continue;
-    let sigText: string;
-    try {
-      sigText = new TextDecoder().decode(base64ToBytes(sigEntry.sig));
-    } catch {
-      continue;
+  if (pred.relations !== undefined) {
+    if (!Array.isArray(pred.relations)) {
+      return { ok: false, error: "predicate.relations must be an array" };
     }
-
-    if (sigText.includes("BEGIN SSH SIGNATURE")) {
-      const sigOk = await verifySshSig({
-        message: pae,
-        signatureArmored: sigText,
-        pubkeyLine: sigEntry.keyid,
-        namespace: SSHSIG_NAMESPACE,
-      });
-      if (sigOk) {
-        verifiedSigner = await sshPubkeyFingerprint(sigEntry.keyid);
-        break;
+    for (const rel of pred.relations) {
+      if (!rel?.type || typeof rel.type !== "string" || !HEX64.test(rel.digest || "")) {
+        return { ok: false, error: "invalid predicate.relations entry" };
       }
     }
   }
 
-  if (!verifiedSigner) {
-    return { ok: false, error: "no valid signature in DSSE envelope" };
+  const pae = dssePae(envelope.payloadType, payloadBytes);
+  const sigEntry = envelope.signatures[0];
+  if (!sigEntry?.keyid || !sigEntry?.sig) {
+    return { ok: false, error: "missing keyid or sig" };
+  }
+
+  let sigText: string;
+  try {
+    sigText = new TextDecoder().decode(base64ToBytes(sigEntry.sig));
+  } catch {
+    return { ok: false, error: "invalid base64 signature" };
+  }
+
+  if (!sigText.includes("BEGIN SSH SIGNATURE")) {
+    return { ok: false, error: "unsupported signature format" };
+  }
+
+  // verifySshSig checks byte-for-byte that SSHSIG's embedded pubkey matches sigEntry.keyid.
+  const sigOk = await verifySshSig({
+    message: pae,
+    signatureArmored: sigText,
+    pubkeyLine: sigEntry.keyid,
+    namespace: SSHSIG_NAMESPACE,
+  });
+  if (!sigOk) {
+    return { ok: false, error: "invalid DSSE SSH signature" };
   }
 
   return {
@@ -150,6 +159,6 @@ export async function validateAndVerifyDsse(
     id: await entryId(envelope),
     statement,
     hashes,
-    signer: verifiedSigner,
+    signer: await sshPubkeyFingerprint(sigEntry.keyid),
   };
 }

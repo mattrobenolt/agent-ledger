@@ -9,14 +9,19 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
 
+from agent_ledger.enrich import normalize_entry
+from agent_ledger.seal import seal_json
 from agent_ledger.server import make_server
-from agent_ledger.signing import read_pubkey_line, ssh_pubkey_fingerprint
+from agent_ledger.signing import read_pubkey_line, sign_statement, ssh_pubkey_fingerprint
+from agent_ledger.spec import build_statement, subject_hash
 
 SESSION_ID = "01a2bed0-17d6-73af-a989-4ce2a8ed5504"
 
@@ -522,6 +527,51 @@ def test_age_sealed_attestation_confidentiality(harness: Harness) -> None:
         assert owner_who[0]["session"] == SESSION_ID
         assert owner_who[0]["local"]["unsealed"]["name"] == "steve"
         assert owner_who[0]["local"]["unsealed"]["model"] == "gemini-4-neon"
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        store.close()
+
+
+def test_council_security_invariants(harness: Harness) -> None:
+    httpd, store = make_server("127.0.0.1", 0, harness.root / "sec_server.db")
+    remote_url = f"http://127.0.0.1:{httpd.server_address[1]}"
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+
+    try:
+        # 1. Empty {} and {signer} queries on /api/v1/index/retrieve must return 400.
+        for bad_body in ({}, {"signer": harness.signer_fp}, {"hashes": []}):
+            req = urllib.request.Request(
+                f"{remote_url}/api/v1/index/retrieve",
+                data=json.dumps(bad_body).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with pytest.raises(urllib.error.HTTPError) as exc_info:
+                urllib.request.urlopen(req, timeout=5)
+            assert exc_info.value.code == 400
+
+        # 2. Public /api/v1/log/recent must return 404.
+        with pytest.raises(urllib.error.HTTPError) as exc_info:
+            urllib.request.urlopen(f"{remote_url}/api/v1/log/recent", timeout=5)
+        assert exc_info.value.code == 404
+
+        # 3. age ciphertext transplanted onto a different subject must be rejected on unseal.
+        pubkey = read_pubkey_line(harness.key_path)
+        sealed_for_a = seal_json(
+            {"subject": subject_hash("linear:issue:A"), "session": SESSION_ID},
+            recipients=[pubkey],
+        )
+        transplanted_stmt = build_statement(
+            subject_uri="linear:issue:B",
+            ts="2026-12-29T03:00:00Z",
+            sealed=sealed_for_a,
+        )
+        transplanted_env = sign_statement(transplanted_stmt, signing_key=harness.key_path)
+        rec = normalize_entry({"envelope": transplanted_env}, source="remote")
+        assert rec["sealed"] is True
+        assert rec["session"] is None
+        assert "unsealed" not in rec["local"]
     finally:
         httpd.shutdown()
         httpd.server_close()

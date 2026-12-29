@@ -71,14 +71,14 @@ def _record_commit(
     *,
     cwd: str | None,
     git_dir: str | None,
-    alias_of_sha: str | None = None,
+    relation: tuple[str, str] | None = None,
 ) -> None:
     patch_id = git_patch_id(real_git, sha, cwd=cwd, git_dir=git_dir)
     record_attestation(
         ctx,
         subject_uri=git_commit_uri(sha),
-        alias_uris=[git_patch_uri(patch_id)] if patch_id else None,
-        alias_of_uri=git_commit_uri(alias_of_sha) if alias_of_sha else None,
+        alias_uris=[("hint:patch", git_patch_uri(patch_id))] if patch_id else None,
+        relations=[relation] if relation else None,
     )
 
 
@@ -97,8 +97,12 @@ def _record_post_git(
         return
 
     if subcommand == "commit":
-        alias_of = old_head if ("--amend" in sub_args and old_head) else None
-        _record_commit(ctx, real_git, new_head, cwd=cwd, git_dir=git_dir, alias_of_sha=alias_of)
+        rel = (
+            ("amended_from", git_commit_uri(old_head))
+            if ("--amend" in sub_args and old_head)
+            else None
+        )
+        _record_commit(ctx, real_git, new_head, cwd=cwd, git_dir=git_dir, relation=rel)
         return
 
     if subcommand in ("cherry-pick", "revert", "merge", "am"):
@@ -118,14 +122,12 @@ def _record_post_git(
                     git_dir=git_dir,
                 )
         for sha in shas:
-            _record_commit(
-                ctx,
-                real_git,
-                sha,
-                cwd=cwd,
-                git_dir=git_dir,
-                alias_of_sha=picked_src if len(shas) == 1 else None,
+            rel = (
+                ("cherry_picked_from", git_commit_uri(picked_src))
+                if (picked_src and len(shas) == 1)
+                else None
             )
+            _record_commit(ctx, real_git, sha, cwd=cwd, git_dir=git_dir, relation=rel)
         return
 
     if subcommand == "rebase" and old_head:
@@ -148,14 +150,9 @@ def _record_post_git(
                 old_by_pid[pid] = osha
         for nsha in (new_shas_raw or "").splitlines():
             pid = git_patch_id(real_git, nsha, cwd=cwd, git_dir=git_dir)
-            _record_commit(
-                ctx,
-                real_git,
-                nsha,
-                cwd=cwd,
-                git_dir=git_dir,
-                alias_of_sha=old_by_pid.get(pid) if pid else None,
-            )
+            prev = old_by_pid.get(pid) if pid else None
+            rel = ("rebased_from", git_commit_uri(prev)) if prev else None
+            _record_commit(ctx, real_git, nsha, cwd=cwd, git_dir=git_dir, relation=rel)
 
 
 def main(argv: list[str] | None = None) -> int:

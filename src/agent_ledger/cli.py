@@ -157,7 +157,7 @@ def _cmd_attest(args: argparse.Namespace) -> int:
     eid = record_attestation(
         ctx,
         subject_uri=args.subject_uri,
-        alias_of_uri=args.alias_of,
+        relations=[("supersedes", args.alias_of)] if args.alias_of else None,
         ext=ext or None,
         signing_key=Path(args.signing_key).expanduser() if args.signing_key else None,
         seal=True if args.seal else None,
