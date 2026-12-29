@@ -91,19 +91,47 @@ elif args[:2] == ["pr", "list"]:
         print("#99\\tFix widget")
 elif args[:2] == ["pr", "merge"]:
     print("Squashed and merged pull request #99")
+elif args[:2] == ["stack", "submit"]:
+    print("Created PR https://github.com/acme/widgets/pull/101")
+    print("Created PR https://github.com/acme/widgets/pull/102")
+elif args[:2] == ["stack", "merge"]:
+    print("Merged https://github.com/acme/widgets/pull/101")
+    print("Merged https://github.com/acme/widgets/pull/102")
 elif args[:2] == ["pr", "review"]:
     pass
 elif args[:2] == ["pr", "view"]:
-    print(json.dumps({{
-        "number": 99,
-        "id": "PR_kwDO_test99",
-        "url": "https://github.com/acme/widgets/pull/99",
-        "title": "Add feature",
-        "state": "MERGED",
-        "author": {{"login": "mattrobenolt"}},
-        "mergeCommit": {{"oid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}},
-        "reviews": [{{"id": "PRR_kwDO_rev1"}}],
-    }}))
+    ref = args[2] if len(args) > 2 else ""
+    if "101" in ref:
+        print(json.dumps({{
+            "number": 101,
+            "id": "PR_kwDO_stack101",
+            "url": "https://github.com/acme/widgets/pull/101",
+            "title": "Stack part 1",
+            "state": "MERGED",
+            "author": {{"login": "mattrobenolt"}},
+            "mergeCommit": {{"oid": "1111111111111111111111111111111111111111"}},
+        }}))
+    elif "102" in ref:
+        print(json.dumps({{
+            "number": 102,
+            "id": "PR_kwDO_stack102",
+            "url": "https://github.com/acme/widgets/pull/102",
+            "title": "Stack part 2",
+            "state": "MERGED",
+            "author": {{"login": "mattrobenolt"}},
+            "mergeCommit": {{"oid": "2222222222222222222222222222222222222222"}},
+        }}))
+    else:
+        print(json.dumps({{
+            "number": 99,
+            "id": "PR_kwDO_test99",
+            "url": "https://github.com/acme/widgets/pull/99",
+            "title": "Add feature",
+            "state": "MERGED",
+            "author": {{"login": "mattrobenolt"}},
+            "mergeCommit": {{"oid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}},
+            "reviews": [{{"id": "PRR_kwDO_rev1"}}],
+        }}))
 elif args[:2] == ["issue", "view"]:
     print(json.dumps({{
         "number": 42,
@@ -1044,3 +1072,21 @@ def test_watch_tree_cache_and_git_conflict_rebase_cherry_pick(
     )
     assert doc_res.returncode == 1
     assert json.loads(doc_res.stdout)["key_policy_ok"] is False
+
+
+def test_gh_stack_submit_and_merge(harness: Harness) -> None:
+    res = harness.run(["gh", "stack", "submit"], agent=True)
+    assert "pull/101" in res.stdout
+    assert "pull/102" in res.stdout
+
+    for ref in ("acme/widgets#101", "acme/widgets#102", "github:node:PR_kwDO_stack101"):
+        who = json.loads(harness.run(["colo", "who", ref, "--json"], agent=False).stdout)
+        assert len(who) == 1
+        assert who[0]["session"] == SESSION_ID
+
+    harness.run(["gh", "stack", "merge"], agent=True)
+    for sha in ("1" * 40, "2" * 40):
+        who = json.loads(harness.run(["colo", "who", sha, "--json"], agent=False).stdout)
+        assert len(who) >= 1
+        assert who[0]["session"] == SESSION_ID
+        assert any(r["type"] == "squashed_from" for r in who[0].get("relations", []))

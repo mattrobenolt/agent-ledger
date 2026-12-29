@@ -25,7 +25,7 @@ from colophon.core.sync import default_remote_url, remote_lookup
 from colophon.core.util import debug, find_real_binary, pythonpath_export, runtime_path_export
 from colophon.render import render_gh_list
 
-from .git import git_commit_uri
+from .git import git_commit_uri, git_output, git_patch_id, git_patch_uri
 
 _GITHUB_URL_RE = re.compile(
     r"https?://github\.com/(?P<owner>[^/\s]+)/(?P<repo>[^/\s]+)/(?P<kind>issues|pull)/(?P<number>\d+)(?:#(?P<fragment>[^\s]+))?"
@@ -41,6 +41,10 @@ TRACKED_PAIRS = frozenset(
         ("pr", "comment"),
         ("pr", "review"),
         ("pr", "merge"),
+        ("stack", "submit"),
+        ("stack", "merge"),
+        ("stack", "rebase"),
+        ("stack", "sync"),
     }
 )
 
@@ -50,28 +54,41 @@ local_key: str = "github"
 
 def parse_github_url(text: str) -> dict[str, str] | None:
     """Extract the first GitHub issue/PR URL from text."""
-    m = _GITHUB_URL_RE.search(text)
-    if not m:
-        return None
-    raw_kind = m.group("kind")
-    fragment = m.group("fragment") or ""
-    if fragment.startswith(("issuecomment-", "discussion_r")):
-        kind = "comment"
-        ext_id = f"#{m.group('number')}:{fragment}"
-    elif fragment.startswith("pullrequestreview-"):
-        kind = "review"
-        ext_id = f"#{m.group('number')}:{fragment}"
-    else:
-        kind = "pr" if raw_kind == "pull" else "issue"
-        ext_id = f"#{m.group('number')}"
+    urls = parse_github_urls(text)
+    return urls[0] if urls else None
 
-    return {
-        "kind": kind,
-        "repo": f"{m.group('owner')}/{m.group('repo')}",
-        "number": m.group("number"),
-        "external_id": ext_id,
-        "url": m.group(0),
-    }
+
+def parse_github_urls(text: str) -> list[dict[str, str]]:
+    """Extract all unique GitHub issue/PR/comment URLs from text in order."""
+    out: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for m in _GITHUB_URL_RE.finditer(text):
+        url = m.group(0)
+        if url in seen:
+            continue
+        seen.add(url)
+        raw_kind = m.group("kind")
+        fragment = m.group("fragment") or ""
+        if fragment.startswith(("issuecomment-", "discussion_r")):
+            kind = "comment"
+            ext_id = f"#{m.group('number')}:{fragment}"
+        elif fragment.startswith("pullrequestreview-"):
+            kind = "review"
+            ext_id = f"#{m.group('number')}:{fragment}"
+        else:
+            kind = "pr" if raw_kind == "pull" else "issue"
+            ext_id = f"#{m.group('number')}"
+
+        out.append(
+            {
+                "kind": kind,
+                "repo": f"{m.group('owner')}/{m.group('repo')}",
+                "number": m.group("number"),
+                "external_id": ext_id,
+                "url": url,
+            }
+        )
+    return out
 
 
 def github_subject_uri(kind: str, repo: str, external_id: str) -> str:
@@ -449,6 +466,90 @@ def _record_pr_review_fallback(real_gh: str, args: list[str], ctx: AgentContext)
         )
 
 
+def _snapshot_local_branches(real_git: str | None) -> dict[str, str]:
+    if not real_git:
+        return {}
+    out = git_output(
+        real_git, ["for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads"]
+    )
+    branches: dict[str, str] = {}
+    for line in (out or "").splitlines():
+        parts = line.split()
+        if len(parts) == 2:
+            branches[parts[0]] = parts[1]
+    return branches
+
+
+def _record_stack_rewrites(real_git: str | None, before: dict[str, str], ctx: AgentContext) -> None:
+    """Record rebased commits across branches after `gh stack rebase` or `gh stack sync`."""
+    if not real_git or not before:
+        return
+    after = _snapshot_local_branches(real_git)
+    recorded_shas: set[str] = set()
+
+    for branch, new_sha in after.items():
+        old_sha = before.get(branch)
+        if not old_sha or old_sha == new_sha:
+            continue
+        # Skip fast-forwards (pulled remote commits are not newly authored rewrites).
+        ff = subprocess.run(
+            [real_git, "merge-base", "--is-ancestor", old_sha, new_sha],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+        )
+        if ff.returncode == 0:
+            continue
+
+        new_raw = git_output(real_git, ["rev-list", "--max-count=50", f"{old_sha}..{new_sha}"])
+        old_raw = git_output(real_git, ["rev-list", "--max-count=50", f"{new_sha}..{old_sha}"])
+        old_by_pid: dict[str, str] = {}
+        for osha in (old_raw or "").splitlines():
+            pid = git_patch_id(real_git, osha)
+            if pid:
+                old_by_pid[pid] = osha
+
+        for nsha in (new_raw or "").splitlines():
+            if nsha in recorded_shas:
+                continue
+            recorded_shas.add(nsha)
+            pid = git_patch_id(real_git, nsha)
+            prev = old_by_pid.get(pid) if pid else None
+            if prev:
+                record_attestation(
+                    ctx,
+                    subject_uri=git_commit_uri(nsha),
+                    alias_uris=[("hint:patch", git_patch_uri(pid))] if pid else None,
+                    relations=[("rebased_from", git_commit_uri(prev))],
+                )
+
+
+def _record_stack_merge(real_gh: str, stdout_text: str, ctx: AgentContext) -> None:
+    """Link each merged PR in `gh stack merge` output to its mergeCommit SHA."""
+    for parsed in parse_github_urls(stdout_text):
+        if parsed["kind"] != "pr":
+            continue
+        res = subprocess.run(
+            [real_gh, "pr", "view", parsed["url"], "--json", "id,url,mergeCommit"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=10,
+        )
+        if res.returncode != 0 or not res.stdout.strip():
+            continue
+        data = json.loads(res.stdout)
+        node_id = str(data.get("id") or "")
+        merge_sha = str((data.get("mergeCommit") or {}).get("oid") or "")
+        if not merge_sha:
+            continue
+        pr_uri = github_subject_uri("pr", parsed["repo"], parsed["external_id"])
+        rels: list[tuple[str, str]] = [("squashed_from", pr_uri)]
+        if node_id:
+            rels.insert(0, ("squashed_from", f"github:node:{node_id}"))
+        record_attestation(ctx, subject_uri=git_commit_uri(merge_sha), relations=rels)
+
+
 def shim_main(argv: list[str] | None = None) -> int:
     args = argv if argv is not None else sys.argv[1:]
     shim_dir = os.environ.get("COLOPHON_SHIM_DIR")
@@ -472,6 +573,17 @@ def shim_main(argv: list[str] | None = None) -> int:
                 debug(f"gh pr merge record failed: {exc}")
         return proc.returncode
 
+    if (noun, verb) in (("stack", "rebase"), ("stack", "sync")):
+        real_git = find_real_binary("git", exclude_dir=shim_dir)
+        before = _snapshot_local_branches(real_git)
+        proc = subprocess.run([real_gh, *args])
+        if proc.returncode == 0:
+            try:
+                _record_stack_rewrites(real_git, before, ctx)
+            except Exception as exc:
+                debug(f"gh stack {verb} record failed: {exc}")
+        return proc.returncode
+
     modified_args, temp_files = inject_attribution_comment(args, ctx)
     try:
         proc = subprocess.run([real_gh, *modified_args], stdout=subprocess.PIPE)
@@ -487,22 +599,39 @@ def shim_main(argv: list[str] | None = None) -> int:
     if proc.returncode == 0:
         try:
             stdout_text = proc.stdout.decode("utf-8", errors="replace")
-            parsed = parse_github_url(stdout_text)
-            if parsed:
-                locator_uri = github_subject_uri(
-                    parsed["kind"], parsed["repo"], parsed["external_id"]
-                )
-                node_id = _fetch_node_id(real_gh, parsed["kind"], parsed["url"])
-                if node_id:
-                    record_attestation(
-                        ctx,
-                        subject_uri=f"github:node:{node_id}",
-                        alias_uris=[("locator", locator_uri)],
+            if (noun, verb) == ("stack", "merge"):
+                _record_stack_merge(real_gh, stdout_text, ctx)
+            elif (noun, verb) == ("stack", "submit"):
+                for parsed in parse_github_urls(stdout_text):
+                    locator_uri = github_subject_uri(
+                        parsed["kind"], parsed["repo"], parsed["external_id"]
                     )
-                else:
-                    record_attestation(ctx, subject_uri=locator_uri)
-            elif (noun, verb) == ("pr", "review"):
-                _record_pr_review_fallback(real_gh, args, ctx)
+                    node_id = _fetch_node_id(real_gh, parsed["kind"], parsed["url"])
+                    if node_id:
+                        record_attestation(
+                            ctx,
+                            subject_uri=f"github:node:{node_id}",
+                            alias_uris=[("locator", locator_uri)],
+                        )
+                    else:
+                        record_attestation(ctx, subject_uri=locator_uri)
+            else:
+                parsed = parse_github_url(stdout_text)
+                if parsed:
+                    locator_uri = github_subject_uri(
+                        parsed["kind"], parsed["repo"], parsed["external_id"]
+                    )
+                    node_id = _fetch_node_id(real_gh, parsed["kind"], parsed["url"])
+                    if node_id:
+                        record_attestation(
+                            ctx,
+                            subject_uri=f"github:node:{node_id}",
+                            alias_uris=[("locator", locator_uri)],
+                        )
+                    else:
+                        record_attestation(ctx, subject_uri=locator_uri)
+                elif (noun, verb) == ("pr", "review"):
+                    _record_pr_review_fallback(real_gh, args, ctx)
         except Exception as exc:
             debug(f"gh record failed: {exc}")
 
@@ -566,7 +695,7 @@ for _arg in "$@"; do
 done
 
 case "${{_w1}}:${{_w2}}" in
-  issue:create|issue:comment|pr:create|pr:comment|pr:review|pr:merge)
+  issue:create|issue:comment|pr:create|pr:comment|pr:review|pr:merge|stack:submit|stack:merge|stack:rebase|stack:sync)
     export _COLOPHON_ACTIVE=1
     export COLOPHON_SHIM_DIR="$SHIM_DIR"
     export COLOPHON_REAL_GH="$REAL_GH"
