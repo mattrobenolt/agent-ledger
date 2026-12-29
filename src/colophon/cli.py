@@ -15,7 +15,7 @@ from typing import Any
 
 from .context import AgentContext, detect_context
 from .db import LedgerDB, default_db_path
-from .enrich import enrich_git_commit, find_pi_session_file, normalize_entry
+from .enrich import enrich_git_commit, enrich_github_ref, find_pi_session_file, normalize_entry
 from .record import record_attestation
 from .server import make_server
 from .signing import read_pubkey_line, resolve_signing_key, ssh_pubkey_fingerprint
@@ -35,8 +35,10 @@ _SHA40_RE = re.compile(r"^[0-9a-fA-F]{40}$")
 _EMPTY_SHA = "0" * 40
 
 
-def _resolve_target_hashes(target: str) -> tuple[list[str], dict[str, str] | None]:
-    """Return (candidate 64-hex blind hashes, optional local git enrichment)."""
+def _resolve_target_hashes(
+    target: str,
+) -> tuple[list[str], dict[str, str] | None, dict[str, Any] | None]:
+    """Return (candidate 64-hex hashes, optional local git info, optional local gh info)."""
     real_git = find_real_binary("git", exclude_dir=os.environ.get("COLOPHON_SHIM_DIR"))
     if real_git and ":" not in target and "#" not in target and not target.startswith("http"):
         resolved = git_output(real_git, ["rev-parse", "--verify", f"{target}^{{commit}}"])
@@ -45,18 +47,84 @@ def _resolve_target_hashes(target: str) -> tuple[list[str], dict[str, str] | Non
             pid = git_patch_id(real_git, resolved)
             if pid:
                 hashes.append(subject_hash(git_patch_uri(pid)))
-            return hashes, enrich_git_commit(real_git, resolved)
+            return hashes, enrich_git_commit(real_git, resolved), None
 
     if _SHA40_RE.match(target):
-        return [subject_hash(git_commit_uri(target))], enrich_git_commit(real_git, target)
+        return [subject_hash(git_commit_uri(target))], enrich_git_commit(real_git, target), None
 
-    return candidate_subject_hashes(target), None
+    return candidate_subject_hashes(target), None, enrich_github_ref(target)
+
+
+def _follow_same_signer_relations(
+    records: list[dict[str, Any]],
+    db: LedgerDB,
+    remote: str | None,
+    *,
+    max_depth: int = 4,
+) -> None:
+    """Client-side same-signer traversal of predicate.relations[] with cycle & depth bounds."""
+    for rec in records:
+        rels = rec.get("relations")
+        if not isinstance(rels, list) or not rels:
+            continue
+        signer = rec["signer"]
+        visited_hashes: set[str] = {str(rec.get("subject") or "")}
+        frontier: list[tuple[str, str, int]] = [
+            (str(r["type"]), str(r["digest"]), 1)
+            for r in rels
+            if isinstance(r, dict) and r.get("type") and r.get("digest")
+        ]
+        related: list[dict[str, Any]] = []
+        seen_ids: set[str] = {str(rec["id"])}
+
+        while frontier:
+            rel_type, digest, depth = frontier.pop(0)
+            if depth > max_depth or digest in visited_hashes:
+                continue
+            visited_hashes.add(digest)
+
+            found = db.lookup_hash(digest)
+            if not found and remote:
+                try:
+                    res_map = remote_lookup(remote, [digest])
+                    found = res_map.get(digest, [])
+                    for e in found:
+                        env = e.get("envelope")
+                        if isinstance(env, dict):
+                            db.put_entry(env, synced=True)
+                except Exception as exc:
+                    debug(f"relation lookup failed: {exc}")
+
+            for e in found:
+                norm = normalize_entry(e, source="relation")
+                # Enforce same-signer invariant: never graft entries from another key.
+                if norm["signer"] != signer or norm["id"] in seen_ids:
+                    continue
+                seen_ids.add(norm["id"])
+                related.append(
+                    {
+                        "relation": rel_type,
+                        "id": norm["id"],
+                        "subject": norm["subject"],
+                        "session": norm["session"],
+                        "ts": norm["ts"],
+                        "verified": norm["verified"],
+                    }
+                )
+                frontier.extend(
+                    (str(child_rel["type"]), str(child_rel["digest"]), depth + 1)
+                    for child_rel in (norm.get("relations") or [])
+                    if isinstance(child_rel, dict) and child_rel.get("digest")
+                )
+
+        if related:
+            rec["related"] = related
 
 
 def _cmd_who(args: argparse.Namespace) -> int:
     target: str = args.target
     remote = args.remote or default_remote_url()
-    hashes, git_info = _resolve_target_hashes(target)
+    hashes, git_info, github_info = _resolve_target_hashes(target)
 
     records: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
@@ -72,6 +140,7 @@ def _cmd_who(args: argparse.Namespace) -> int:
                                 entry,
                                 source="cache",
                                 git_info=git_info,
+                                github_info=github_info,
                                 include_envelope=args.include_envelope,
                             )
                         )
@@ -98,9 +167,13 @@ def _cmd_who(args: argparse.Namespace) -> int:
                             entry,
                             source="remote",
                             git_info=git_info,
+                            github_info=github_info,
                             include_envelope=args.include_envelope,
                         )
                     )
+
+        if records:
+            _follow_same_signer_relations(records, db, remote)
 
     return _emit_who(records, as_json=args.json, target=target)
 
@@ -126,6 +199,20 @@ def _emit_who(records: list[dict[str, Any]], *, as_json: bool, target: str) -> i
         git_meta = local.get("git")
         if git_meta:
             print(f"  git:     {git_meta['repo']} {git_meta['sha'][:10]} {git_meta['subject']}")
+        gh_meta = local.get("github")
+        if gh_meta:
+            auth = gh_meta.get("author") or "?"
+            v = gh_meta.get("author_key_verified")
+            v_str = " (key verified)" if v is True else (" (KEY MISMATCH)" if v is False else "")
+            print(
+                f"  github:  {gh_meta['repo']}#{gh_meta['number']} [{gh_meta.get('state')}] "
+                f"@{auth}{v_str} — {gh_meta.get('title')}"
+            )
+        for rel in r.get("related") or []:
+            print(
+                f"  via {rel['relation']}: entry={rel['id'][:10]} "
+                f"session={str(rel.get('session') or '')[:8]}"
+            )
     return 0
 
 

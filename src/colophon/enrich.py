@@ -5,13 +5,18 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
+import subprocess
 from pathlib import Path
 from typing import Any
 
 from .seal import unseal_json
 from .signing import ssh_pubkey_fingerprint, verify_dsse
 from .spec import decode_statement, entry_id, git_commit_uri, subject_hash
-from .util import find_real_binary, git_output, git_repo_identity
+from .sync import default_remote_url, fetch_github_pubkeys
+from .util import find_real_binary, git_output, git_repo_identity, parse_github_url
+
+_REPO_REF_RE = re.compile(r"^(?P<repo>[^/\s]+/[^#\s]+)#(?P<num>\d+)$")
 
 
 def find_pi_session_file(session_id: str) -> str | None:
@@ -87,6 +92,61 @@ def enrich_signer_from_allowed_signers(pubkey_line: str) -> str | None:
     return None
 
 
+def enrich_github_ref(target: str) -> dict[str, Any] | None:
+    """Enrich a GitHub PR/issue URL or `owner/repo#num` using the caller's local `gh` CLI."""
+    real_gh = find_real_binary("gh", exclude_dir=os.environ.get("COLOPHON_SHIM_DIR"))
+    if not real_gh:
+        return None
+
+    parsed = parse_github_url(target)
+    if parsed:
+        repo = parsed["repo"]
+        number = parsed["number"]
+        kinds = ["pr"] if parsed["kind"] == "pr" else ["issue"]
+    elif m := _REPO_REF_RE.match(target.strip()):
+        repo = m.group("repo")
+        number = m.group("num")
+        kinds = ["pr", "issue"]
+    else:
+        return None
+
+    for kind in kinds:
+        try:
+            res = subprocess.run(
+                [
+                    real_gh,
+                    kind,
+                    "view",
+                    number,
+                    "-R",
+                    repo,
+                    "--json",
+                    "number,title,state,author,url,id",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=8,
+            )
+        except OSError, subprocess.SubprocessError:
+            return None
+        if res.returncode == 0 and res.stdout.strip():
+            with contextlib.suppress(json.JSONDecodeError):
+                data = json.loads(res.stdout)
+                author = data.get("author")
+                login = author.get("login") if isinstance(author, dict) else None
+                return {
+                    "kind": kind,
+                    "repo": repo,
+                    "number": data.get("number") or int(number),
+                    "node_id": data.get("id"),
+                    "title": data.get("title"),
+                    "state": data.get("state"),
+                    "author": login,
+                    "url": data.get("url"),
+                }
+    return None
+
+
 def enrich_git_commit(
     real_git: str | None, sha: str, *, cwd: str | None = None
 ) -> dict[str, str] | None:
@@ -141,6 +201,7 @@ def normalize_entry(
     *,
     source: str,
     git_info: dict[str, str] | None = None,
+    github_info: dict[str, Any] | None = None,
     include_envelope: bool = False,
     deep_enrich: bool = False,
 ) -> dict[str, Any]:
@@ -191,6 +252,12 @@ def normalize_entry(
 
     if git_info:
         local["git"] = git_info
+    if github_info:
+        gh_enriched = dict(github_info)
+        author = gh_enriched.get("author")
+        if author and pubkey_line and default_remote_url() is not None:
+            gh_enriched["author_key_verified"] = pubkey_line in fetch_github_pubkeys(str(author))
+        local["github"] = gh_enriched
 
     out: dict[str, Any] = {
         "id": entry.get("id") or entry_id(env),
