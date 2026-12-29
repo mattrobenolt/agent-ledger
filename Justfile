@@ -6,30 +6,30 @@ default:
 check: lint fmt-check typecheck test
 
 lint:
-    ruff check .
+    cd cli && ruff check . ../extensions/claude/hooks
 
 fmt:
-    ruff format .
+    cd cli && ruff format . ../extensions/claude/hooks
 
 fmt-check:
-    ruff format --check .
+    cd cli && ruff format --check . ../extensions/claude/hooks
 
 typecheck:
-    ty check .
+    cd cli && ty check . ../extensions/claude/hooks
 
-test: test-py test-worker
+test: test-cli test-worker
 
-test-py:
-    uv run pytest
+test-cli:
+    cd cli && uv run pytest
 
 test-worker:
     cd worker && node --experimental-strip-types --test test/*.test.mjs
 
 serve port="8787":
-    uv run colo serve --port {{ port }}
+    cd cli && uv run colo serve --port {{ port }}
 
 worker-dev:
     cd worker && wrangler dev
 
 install bin_dir="~/.pi/agent/bin":
-    uv run colo install --bin-dir {{ bin_dir }}
+    cd cli && uv run colo install --bin-dir {{ bin_dir }}

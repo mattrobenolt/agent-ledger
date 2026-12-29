@@ -18,7 +18,7 @@ PREDICATE_TYPE_V1 = "https://github.com/mattrobenolt/colophon/provenance/v1"
 SSHSIG_NAMESPACE = "colophon"
 
 _HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
-_REPO_REF_RE = re.compile(r"^(?P<repo>[^/\s]+/[^#\s]+)#(?P<num>\d+)(?::(?P<frag>[^\s]+))?$")
+_REPO_REF_RE = re.compile(r"^(?P<repo>[^:/\s]+/[^#\s]+)#(?P<num>\d+)(?::(?P<frag>[^\s]+))?$")
 
 
 def subject_hash(subject_uri: str) -> str:

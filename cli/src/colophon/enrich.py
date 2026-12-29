@@ -16,7 +16,7 @@ from .spec import decode_statement, entry_id, git_commit_uri, subject_hash
 from .sync import default_remote_url, fetch_github_pubkeys
 from .util import find_real_binary, git_output, git_repo_identity, parse_github_url
 
-_REPO_REF_RE = re.compile(r"^(?P<repo>[^/\s]+/[^#\s]+)#(?P<num>\d+)$")
+_REPO_REF_RE = re.compile(r"^(?P<repo>[^:/\s]+/[^#\s]+)#(?P<num>\d+)$")
 
 
 def find_pi_session_file(session_id: str) -> str | None:

@@ -573,9 +573,31 @@ def inspect(
     render_inspect(rec)
 
 
+def _parse_subject_pairs(values: tuple[str, ...], flag: str) -> list[tuple[str, str]]:
+    pairs: list[tuple[str, str]] = []
+    for raw in values:
+        name, sep, uri = raw.partition("=")
+        if not sep or not name.strip() or not uri.strip():
+            raise click.ClickException(f"{flag} expects NAME=URI, got: {raw}")
+        pairs.append((name.strip(), uri.strip()))
+    return pairs
+
+
 @main.command()
 @click.argument("subject_uri")
 @click.option("--alias-of", default=None, help="Previous canonical subject URI superseded by this.")
+@click.option(
+    "--alias",
+    "aliases",
+    multiple=True,
+    help="Additional subject as NAME=URI (repeatable), e.g. locator=github:pr:o/r#1.",
+)
+@click.option(
+    "--relation",
+    "relation_pairs",
+    multiple=True,
+    help="Typed relation as TYPE=URI (repeatable), e.g. squashed_from=github:pr:o/r#1.",
+)
 @click.option("--ext", multiple=True, help="Extra key=value public metadata.")
 @click.option("--signing-key", default=None, help="Path to SSH signing key.")
 @click.option(
@@ -588,6 +610,8 @@ def inspect(
 def attest(
     subject_uri: str,
     alias_of: str | None,
+    aliases: tuple[str, ...],
+    relation_pairs: tuple[str, ...],
     ext: tuple[str, ...],
     signing_key: str | None,
     seal: bool | None,
@@ -618,10 +642,16 @@ def attest(
             k, v = pair.split("=", 1)
             ext_map[k] = v
 
+    alias_uris = _parse_subject_pairs(aliases, "--alias")
+    relations = _parse_subject_pairs(relation_pairs, "--relation")
+    if alias_of:
+        relations.append(("supersedes", alias_of))
+
     eid = record_attestation(
         ctx,
         subject_uri=subject_uri,
-        relations=[("supersedes", alias_of)] if alias_of else None,
+        alias_uris=alias_uris or None,
+        relations=relations or None,
         ext=ext_map or None,
         signing_key=Path(signing_key).expanduser() if signing_key else None,
         seal=seal,

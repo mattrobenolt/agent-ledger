@@ -32,12 +32,25 @@ def detect_context(env: dict[str, str] | None = None) -> AgentContext | None:
     """Return AgentContext if running inside an agent session, else None."""
     e = env if env is not None else os.environ
 
-    session_id = e.get("PI_SESSION_ID") or e.get("AGENT_SESSION_ID") or e.get("CLAUDE_SESSION_ID")
+    session_id = (
+        e.get("PI_SESSION_ID")
+        or e.get("COLOPHON_SESSION_ID")
+        or e.get("AGENT_SESSION_ID")
+        or e.get("CLAUDE_SESSION_ID")
+    )
     if not session_id:
         return None
 
-    agent = e.get("AI_AGENT") or (
-        "pi" if e.get("PI_SESSION_ID") else "claude" if e.get("CLAUDE_SESSION_ID") else "agent"
+    agent = (
+        e.get("AI_AGENT")
+        or e.get("COLOPHON_AGENT")
+        or (
+            "pi"
+            if (e.get("PI_SESSION_ID") or e.get("COLOPHON_SESSION_ID"))
+            else "claude"
+            if e.get("CLAUDE_SESSION_ID")
+            else "agent"
+        )
     )
     agent_name = e.get("COLOPHON_NAME") or e.get("PI_PEER_NAME") or e.get("AGENT_NAME") or None
     model = e.get("PI_MODEL") or e.get("AGENT_MODEL") or None

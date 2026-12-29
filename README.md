@@ -74,14 +74,14 @@ Try it immediately without installing:
 
 ```sh
 # Check live provenance on this repository
-uvx --from git+https://github.com/mattrobenolt/colophon colo who mattrobenolt/colophon#3 --public
-uvx --from git+https://github.com/mattrobenolt/colophon colo who https://github.com/mattrobenolt/colophon/commit/ecd3d5d --public
+uvx --from "git+https://github.com/mattrobenolt/colophon#subdirectory=cli" colo who mattrobenolt/colophon#3 --public
+uvx --from "git+https://github.com/mattrobenolt/colophon#subdirectory=cli" colo who https://github.com/mattrobenolt/colophon/commit/ecd3d5d --public
 ```
 
 Install `colo` globally via `uv`:
 
 ```sh
-uv tool install git+https://github.com/mattrobenolt/colophon
+uv tool install "git+https://github.com/mattrobenolt/colophon#subdirectory=cli"
 colo doctor
 ```
 
@@ -140,7 +140,7 @@ All settings are optional environment variables:
 ### Integrations
 
 - **GitHub browser extension** (`extensions/browser/`): load unpacked in Chrome (`chrome://extensions`) or Firefox (`about:debugging`) to show verified agent badges on PRs, issues, comments, and commits.
-- **pi extension** (`.pi/extensions/colophon.ts`): exports `COLOPHON_SESSION_ID`, injects shims, and passively annotates `gh`/`git` read tool results with `[colophon]` provenance and local `.jsonl` transcript links.
+- **pi extension** (`.pi/extensions/colophon.ts`): exports `COLOPHON_AGENT`/`COLOPHON_SESSION_ID`, injects shims, attests `github_pr`/`github_issue`/`github_review` writes, and passively annotates `gh`/`git` and GitHub-tool read results with `[colophon]` provenance and local `.jsonl` transcript links.
 - **Claude Code plugin** (`extensions/claude/`): `SessionStart` + `PostToolUse` hooks and `SKILL.md`.
 - **Codex wrapper** (`extensions/codex/`): `codex-colo` launcher and `AGENTS.md` snippet.
 
@@ -150,7 +150,17 @@ Colophon uses standard DSSE PAE, in-toto Statement v1, OpenSSH `SSHSIG`, FIPS 20
 
 A valid signature proves only that a key made a claim. Clients verify key ownership against the artifact's actual author, reject transplanted `age` ciphertexts, and traverse `relations[]` strictly within the same signer. Shims write to a local SQLite outbox (`~/.local/state/colophon/cache.db`) and sync asynchronously in the background so offline work never stalls.
 
-See [SPEC.md](SPEC.md) for the wire protocol and [THREAT_MODEL.md](THREAT_MODEL.md) for the full threat model.
+See [docs/SPEC.md](docs/SPEC.md) for the wire protocol and [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) for the full threat model.
+
+## Repository layout
+
+- `docs/` — protocol specification (`SPEC.md`), threat model (`THREAT_MODEL.md`), and diagrams.
+- `cli/` — Python `colo` CLI and prototype `git`/`gh` shims (`uv` + `click` + `rich` + `pyrage`).
+- `worker/` — Cloudflare Worker service (`LedgerDO` SQLite index, R2 immutable archive, WebCrypto verifier, interactive demo UI).
+- `action/` — reusable GitHub Action verifier for PRs and issues.
+- `extensions/` — integrations for Chrome/Firefox (`browser/`), Claude Code (`claude/`), and Codex (`codex/`).
+- `.pi/extensions/` — local pi extension for dogfooding.
+- `nix/` — Nix package derivation (`packages.default`, `overlays.default`).
 
 ## Development
 
@@ -158,5 +168,5 @@ See [SPEC.md](SPEC.md) for the wire protocol and [THREAT_MODEL.md](THREAT_MODEL.
 just check       # ruff lint, format check, ty typecheck, pytest, worker WebCrypto tests
 just worker-dev  # run the Cloudflare Worker locally with wrangler
 just serve       # run the local Python reference server
-uv run colo doctor
+nix build        # build the standalone colo Nix package
 ```

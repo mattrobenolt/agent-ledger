@@ -101,7 +101,12 @@ class Harness:
     def env(self, *, agent: bool = True, extra: dict[str, str] | None = None) -> dict[str, str]:
         env = dict(os.environ)
         for key in list(env):
-            if key.startswith(("PI_", "AGENT_", "CLAUDE_")) or key == "AI_AGENT":
+            if key.startswith(("PI_", "AGENT_", "CLAUDE_")) or key in (
+                "AI_AGENT",
+                "COLOPHON_AGENT",
+                "COLOPHON_SESSION_ID",
+                "COLOPHON_NAME",
+            ):
                 del env[key]
         env["PATH"] = f"{self.shim_dir}:{self.fake_bin}:{env.get('PATH', '')}"
         env["COLOPHON_DB"] = str(self.db_path)
@@ -343,6 +348,48 @@ def test_gh_issue_pr_comment_injection_and_lookup(harness: Harness) -> None:
 
     res_list = harness.run(["gh", "pr", "list"])
     assert "#99" in res_list.stdout
+
+
+def test_attest_aliases_relations_and_colophon_session_env(harness: Harness) -> None:
+    res = harness.run(
+        [
+            "colo",
+            "attest",
+            "github:node:PR_kwDO_test99",
+            "--alias",
+            "locator=github:pr:acme/widgets#99",
+            "--relation",
+            "squashed_from=github:pr:acme/widgets#99",
+            "--no-seal",
+            "--json",
+        ],
+        agent=False,
+        extra={"COLOPHON_SESSION_ID": SESSION_ID, "COLOPHON_AGENT": "pi"},
+    )
+    out = json.loads(res.stdout)
+    assert out["session"] == SESSION_ID
+
+    by_url = json.loads(
+        harness.run(
+            ["colo", "who", "https://github.com/acme/widgets/pull/99", "--json"],
+            agent=False,
+        ).stdout
+    )
+    assert len(by_url) == 1
+    assert by_url[0]["verified"] is True
+    assert by_url[0]["session"] == SESSION_ID
+    assert by_url[0]["relations"] == [
+        {"type": "squashed_from", "digest": subject_hash("github:pr:acme/widgets#99")}
+    ]
+
+    by_locator = json.loads(
+        harness.run(
+            ["colo", "who", "github:pr:acme/widgets#99", "--json"],
+            agent=False,
+        ).stdout
+    )
+    assert len(by_locator) == 1
+    assert by_locator[0]["session"] == SESSION_ID
 
 
 def test_multi_machine_dsse_sync_and_remote_lookup(harness: Harness) -> None:

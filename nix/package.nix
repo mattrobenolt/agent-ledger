@@ -11,11 +11,11 @@ python315Packages.buildPythonApplication {
   pyproject = true;
 
   src = lib.cleanSourceWith {
-    src = ../.;
+    src = ../cli;
     filter =
-      path: type:
+      path: _type:
       let
-        rel = lib.removePrefix (toString ../. + "/") (toString path);
+        rel = lib.removePrefix (toString ../cli + "/") (toString path);
       in
       rel == "pyproject.toml"
       || rel == "README.md"
@@ -32,7 +32,7 @@ python315Packages.buildPythonApplication {
     python315Packages.rich
   ];
 
-  # pyrage is not in nixpkgs yet; we wrap `age` + `openssh` into PATH instead.
+  # pyrage is not in nixpkgs yet; wrap `age` + `openssh` into PATH instead.
   pythonRemoveDeps = [
     "pyrage"
   ];
