@@ -44,7 +44,7 @@ serve port="8787":
 worker-dev:
     cd worker && wrangler dev
 
-[doc("Install the colo CLI binary and shims")]
+[doc("Install static git/gh shims into ~/.local/share/colophon/shims")]
 [group("dev")]
-install bin_dir="~/.pi/agent/bin":
-    cd cli && uv run colo install --bin-dir {{ bin_dir }}
+install:
+    cd cli && uv run colo install

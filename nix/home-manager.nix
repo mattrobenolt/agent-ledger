@@ -40,14 +40,10 @@ in
       description = "Public age or SSH recipient keys written to $XDG_CONFIG_HOME/colophon/recipients.";
     };
 
-    shims = {
-      enable = lib.mkEnableOption "Colophon git and gh shims";
-
-      dir = lib.mkOption {
-        type = lib.types.str;
-        default = ".pi/agent/bin";
-        description = "Directory relative to $HOME where git and gh shims are symlinked.";
-      };
+    shims.enable = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = "Symlink git and gh shims into $XDG_DATA_HOME/colophon/shims for agent integrations.";
     };
   };
 
@@ -62,9 +58,9 @@ in
       text = lib.concatStringsSep "\n" cfg.recipients + "\n";
     };
 
-    home.file = lib.mkIf cfg.shims.enable {
-      "${cfg.shims.dir}/git".source = "${cfg.package}/share/colophon/shims/git";
-      "${cfg.shims.dir}/gh".source = "${cfg.package}/share/colophon/shims/gh";
+    xdg.dataFile = lib.mkIf cfg.shims.enable {
+      "colophon/shims/git".source = "${cfg.package}/share/colophon/shims/git";
+      "colophon/shims/gh".source = "${cfg.package}/share/colophon/shims/gh";
     };
   };
 }

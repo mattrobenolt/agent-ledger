@@ -51,7 +51,7 @@ from .core.sync import (
     sync_pending,
     verify_entry_offline,
 )
-from .core.util import debug
+from .core.util import debug, default_shims_dir
 from .modules import ARTIFACT_MODULES, build_open_command, resolve_target
 from .modules.git import render_shim as render_git_shim
 from .modules.git import shim_main as git_shim_main
@@ -1092,10 +1092,10 @@ def run_shim(ctx: click.Context, tool: str) -> None:
 
 
 @main.command()
-@click.option("--bin-dir", default="~/.pi/agent/bin", show_default=True)
-def install(bin_dir: str) -> None:
-    """Install static, store-path-free git and gh shims into a target bin directory."""
-    target = Path(bin_dir).expanduser().resolve()
+@click.option("--bin-dir", default=None, hidden=True)
+def install(bin_dir: str | None) -> None:
+    """Install static git and gh shims into ~/.local/share/colophon/shims."""
+    target = Path(bin_dir).expanduser().resolve() if bin_dir else default_shims_dir()
     target.mkdir(parents=True, exist_ok=True)
 
     # Remove any legacy baked `colo` shim so it never shadows the profile `colo` binary.
@@ -1114,10 +1114,10 @@ def install(bin_dir: str) -> None:
 
 
 @main.command()
-@click.option("--bin-dir", default="~/.pi/agent/bin", show_default=True)
-def uninstall(bin_dir: str) -> None:
-    """Safely remove Colophon shims from a bin directory (never removes non-Colophon binaries)."""
-    target = Path(bin_dir).expanduser().resolve()
+@click.option("--bin-dir", default=None, hidden=True)
+def uninstall(bin_dir: str | None) -> None:
+    """Remove Colophon shims from ~/.local/share/colophon/shims."""
+    target = Path(bin_dir).expanduser().resolve() if bin_dir else default_shims_dir()
     removed = 0
     for name in ("git", "gh", "colo"):
         dest = target / name

@@ -12,6 +12,12 @@ from pathlib import Path
 _REQUIREMENT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*")
 
 
+def default_shims_dir() -> Path:
+    data_home = os.environ.get("XDG_DATA_HOME")
+    base = Path(data_home).expanduser() if data_home else Path.home() / ".local" / "share"
+    return (base / "colophon" / "shims").resolve()
+
+
 def debug(message: str) -> None:
     if os.environ.get("COLOPHON_DEBUG") == "1":
         sys.stderr.write(f"colo: {message}\n")

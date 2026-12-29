@@ -7,7 +7,7 @@ Claude Code plugin that attributes commits and GitHub actions to the active Clau
 1. Install the Colophon shims into the default shim directory (requires Python 3 and a configured SSH signing key — run `uv run colo doctor` to verify):
 
    ```sh
-   uv run colo install --bin-dir ~/.local/share/colophon/shims
+   colo install
    ```
 
    If you keep shims somewhere else, export `COLOPHON_SHIM_DIR` to that absolute path before starting Claude Code.

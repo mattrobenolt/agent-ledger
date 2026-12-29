@@ -33,9 +33,11 @@ if isinstance(sid, str):
 ' 2>/dev/null || true)
 fi
 
-# Resolve the shim directory: $COLOPHON_SHIM_DIR, else ~/.local/share/colophon/shims.
+# Resolve the shim directory: $COLOPHON_SHIM_DIR, else $XDG_DATA_HOME/colophon/shims (~/.local/share/colophon/shims).
 if [ -n "${COLOPHON_SHIM_DIR:-}" ]; then
   shim_dir="$COLOPHON_SHIM_DIR"
+elif [ -n "${XDG_DATA_HOME:-}" ]; then
+  shim_dir="$XDG_DATA_HOME/colophon/shims"
 elif [ -n "${HOME:-}" ]; then
   shim_dir="$HOME/.local/share/colophon/shims"
 else

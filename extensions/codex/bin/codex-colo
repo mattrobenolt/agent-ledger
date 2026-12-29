@@ -11,6 +11,8 @@ set -u
 
 if [ -n "${COLOPHON_SHIM_DIR:-}" ]; then
   shim_dir="$COLOPHON_SHIM_DIR"
+elif [ -n "${XDG_DATA_HOME:-}" ]; then
+  shim_dir="$XDG_DATA_HOME/colophon/shims"
 elif [ -n "${HOME:-}" ]; then
   shim_dir="$HOME/.local/share/colophon/shims"
 else

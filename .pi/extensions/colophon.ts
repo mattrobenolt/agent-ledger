@@ -14,17 +14,28 @@ const READ_CMD_RE = /\b(?:gh\s+(?:pr|issue)\s+(?:view|diff|checks)|git\s+(?:show
 const GITHUB_TOOLS = new Set(['github_pr', 'github_issue', 'github_review']);
 
 function resolveShimDir(): string {
-  const candidates = [
-    process.env.COLOPHON_BIN_DIR,
-    process.env.COLOPHON_SHIM_DIR,
-    // .pi/extensions/colophon.ts in a repo -> repo/.shims (just install bin_dir=.shims)
-    path.resolve(import.meta.dirname, '../../.shims'),
-    // ~/.pi/agent/extensions/colophon.ts -> ~/.pi/agent/bin
-    path.resolve(import.meta.dirname, '../bin'),
-    path.join(os.homedir(), '.pi/agent/bin'),
-    path.join(os.homedir(), '.local/share/colophon/shims'),
-  ].filter((dir): dir is string => typeof dir === 'string' && dir.length > 0);
-  return candidates.find((dir) => fs.existsSync(path.join(dir, 'colo'))) ?? candidates[0];
+  if (process.env.COLOPHON_SHIM_DIR) {
+    return process.env.COLOPHON_SHIM_DIR;
+  }
+  const dataHome = process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share');
+  return path.join(dataHome, 'colophon', 'shims');
+}
+
+function resolveColoBin(): string | null {
+  if (process.env.COLOPHON_COLO_BIN && fs.existsSync(process.env.COLOPHON_COLO_BIN)) {
+    return process.env.COLOPHON_COLO_BIN;
+  }
+  for (const dir of (process.env.PATH ?? '').split(path.delimiter)) {
+    if (!dir) continue;
+    const candidate = path.join(dir, 'colo');
+    try {
+      fs.accessSync(candidate, fs.constants.X_OK);
+      return candidate;
+    } catch {
+      // continue
+    }
+  }
+  return null;
 }
 
 function prependPath(dir: string): void {
@@ -298,7 +309,6 @@ async function recordAttestation(
 
 export default function colophonExtension(pi: ExtensionAPI): void {
   const shimDir = resolveShimDir();
-  const coloBin = path.join(shimDir, 'colo');
 
   const configureEnv = (ctx: ExtensionContext) => {
     prependPath(shimDir);
@@ -322,7 +332,8 @@ export default function colophonExtension(pi: ExtensionAPI): void {
   });
 
   pi.on('tool_result', async (event, ctx) => {
-    if (event.isError || !fs.existsSync(coloBin)) return;
+    const coloBin = resolveColoBin();
+    if (event.isError || !coloBin) return;
     const env = colophonEnv(ctx);
 
     if (isBashToolResult(event)) {
@@ -377,7 +388,7 @@ export default function colophonExtension(pi: ExtensionAPI): void {
   pi.registerCommand('colophon', {
     description: 'Show or toggle Colophon settings (public-meta on|off, seal on|off)',
     async handler(args, ctx) {
-      const bin = fs.existsSync(coloBin) ? coloBin : 'colo';
+      const bin = resolveColoBin() ?? 'colo';
       const env = colophonEnv(ctx);
       const parts = args.trim().split(/\s+/u).filter(Boolean);
       const sub = parts[0] ?? 'status';

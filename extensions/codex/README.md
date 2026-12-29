@@ -7,7 +7,7 @@ Run Codex through `bin/codex-colo` to attribute git commits and GitHub actions t
 1. Install the Colophon shims into the default shim directory (requires Python 3 and a configured SSH signing key — run `uv run colo doctor` to verify):
 
    ```sh
-   uv run colo install --bin-dir ~/.local/share/colophon/shims
+   colo install
    ```
 
    If your shims live elsewhere, export `COLOPHON_SHIM_DIR=/absolute/path/to/shims`.

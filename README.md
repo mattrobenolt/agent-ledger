@@ -96,19 +96,20 @@ Attesting requires an SSH signing key (`ssh-ed25519`, `ecdsa-sha2-nistp384`, `ec
 
 ### Automatic capture via shims
 
-Install write-only `git` and `gh` shims into a directory on your agent's `PATH` (for example `~/.local/share/colophon/shims` or `~/.pi/agent/bin`):
+Install write-only `git` and `gh` shims into `~/.local/share/colophon/shims` (agent integrations for pi, Claude Code, and Codex prepend this directory to `PATH` automatically — you do not need to add it to your human shell `PATH`):
 
 ```sh
-colo install --bin-dir ~/.local/share/colophon/shims
-export PATH="$HOME/.local/share/colophon/shims:$PATH"
+colo install
 ```
 
-Human shells have no agent session variable set, so the shims `exec` the real `git` and `gh` binaries directly in ~2 ms. Inside an agent session (`COLOPHON_SESSION_ID`, `PI_SESSION_ID`, `CLAUDE_SESSION_ID`, or `AGENT_SESSION_ID`), write commands (`git commit`, `rebase`, `cherry-pick`, `gh pr create`, `gh issue create`, `gh pr merge`) are automatically `age`-sealed, DSSE-signed, cached locally, and synced in the background. Shims fail open if signing or network fails (`COLOPHON_DEBUG=1` prints errors to stderr; `colo status` shows unsynced rows, `colo sync` flushes them).
+Or manage the package, config, recipients, and shims declaratively via the Nix home-manager module (`inputs.colophon.homeManagerModules.default`).
+
+Inside an agent session (`COLOPHON_SESSION_ID`, `PI_SESSION_ID`, `CLAUDE_SESSION_ID`, or `AGENT_SESSION_ID`), write commands (`git commit`, `rebase`, `cherry-pick`, `gh pr create`, `gh issue create`, `gh pr merge`) are automatically `age`-sealed, DSSE-signed, cached locally, and synced in the background. Shims fail open if signing or network fails (`COLOPHON_DEBUG=1` prints errors to stderr; `colo status` shows unsynced rows, `colo sync` flushes them).
 
 Remove the shims cleanly at any time:
 
 ```sh
-colo uninstall --bin-dir ~/.local/share/colophon/shims
+colo uninstall
 ```
 
 ### Everyday commands
