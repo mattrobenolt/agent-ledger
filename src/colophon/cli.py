@@ -594,7 +594,11 @@ def inspect(
 @click.option("--alias-of", default=None, help="Previous canonical subject URI superseded by this.")
 @click.option("--ext", multiple=True, help="Extra key=value public metadata.")
 @click.option("--signing-key", default=None, help="Path to SSH signing key.")
-@click.option("--seal", is_flag=True, help="Encrypt session metadata in-process with age (pyrage).")
+@click.option(
+    "--seal/--no-seal",
+    default=None,
+    help="Encrypt session metadata with age/pyrage (default: on, or $COLOPHON_SEAL).",
+)
 @click.option("--session", default=None, help="Session ID (when outside an agent shell).")
 @click.option("--json", "as_json", is_flag=True, help="Emit JSON output.")
 def attest(
@@ -602,7 +606,7 @@ def attest(
     alias_of: str | None,
     ext: tuple[str, ...],
     signing_key: str | None,
-    seal: bool,
+    seal: bool | None,
     session: str | None,
     as_json: bool,
 ) -> None:
@@ -636,7 +640,7 @@ def attest(
         relations=[("supersedes", alias_of)] if alias_of else None,
         ext=ext_map or None,
         signing_key=Path(signing_key).expanduser() if signing_key else None,
-        seal=True if seal else None,
+        seal=seal,
     )
     s_hash = subject_hash(subject_uri)
     out = {"id": eid, "subject": s_hash, "session": ctx.session_id}

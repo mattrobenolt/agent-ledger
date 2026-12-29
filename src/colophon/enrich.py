@@ -222,6 +222,11 @@ def normalize_entry(
     local: dict[str, Any] = {}
     sealed_raw = pred.get("sealed")
     is_sealed = isinstance(sealed_raw, str) and bool(sealed_raw)
+    agent_type: str | None = (
+        str(pred["ext"]["agent"])
+        if isinstance(pred.get("ext"), dict) and pred["ext"].get("agent")
+        else None
+    )
     if is_sealed:
         unsealed = unseal_json(sealed_raw)
         # Reject transplanted ciphertext whose bound subject digest does not match this statement.
@@ -229,17 +234,20 @@ def normalize_entry(
             local["unsealed"] = unsealed
             if not session_id and unsealed.get("session"):
                 session_id = str(unsealed["session"])
+            if unsealed.get("agent"):
+                agent_type = str(unsealed["agent"])
 
     if pubkey_line:
         identity = enrich_signer_from_allowed_signers(pubkey_line)
         if identity:
             local["signer_identity"] = identity
 
-    pi_meta = enrich_pi_session(session_id) if (deep_enrich and session_id) else None
+    should_probe_pi = bool(session_id) and agent_type in (None, "pi")
+    pi_meta = enrich_pi_session(session_id) if (deep_enrich and should_probe_pi) else None
     if pi_meta:
         local["pi"] = pi_meta
         local["pi_session_file"] = pi_meta["file"]
-    elif session_id:
+    elif should_probe_pi:
         pi_log = find_pi_session_file(session_id)
         if pi_log:
             local["pi_session_file"] = pi_log

@@ -333,12 +333,20 @@ def test_multi_machine_dsse_sync_and_remote_lookup(harness: Harness) -> None:
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
 
     try:
+        # Unsealed mode enables remote cross-machine session indexing.
         (harness.repo_dir / "code.py").write_text("print('hello from steve')\n", encoding="utf-8")
         harness.run(["git", "add", "code.py"], agent=True)
-        harness.run(["git", "commit", "-m", "steve writes code"], agent=True)
+        harness.run(
+            ["git", "commit", "-m", "steve writes code"],
+            agent=True,
+            extra={"COLOPHON_SEAL": "0"},
+        )
         commit_sha = harness.run(["git", "rev-parse", "HEAD"], agent=False).stdout.strip()
 
-        harness.run(["colo", "attest", "linear:comment:lin-999"], agent=True)
+        harness.run(
+            ["colo", "attest", "linear:comment:lin-999", "--no-seal"],
+            agent=True,
+        )
 
         sync_res = harness.run(
             ["colo", "sync", "--remote", remote_url, "--json"],
@@ -505,7 +513,8 @@ def test_age_sealed_attestation_confidentiality(harness: Harness) -> None:
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
 
     try:
-        harness.run(["colo", "attest", "linear:issue:SEC-1", "--seal"], agent=True)
+        # Sealed by default (no --seal flag needed).
+        harness.run(["colo", "attest", "linear:issue:SEC-1"], agent=True)
         harness.run(["colo", "sync", "--remote", remote_url], agent=False)
 
         # Stranger queries remote: signature verifies, but session/agent/model are sealed!

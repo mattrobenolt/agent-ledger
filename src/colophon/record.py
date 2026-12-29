@@ -42,7 +42,7 @@ def record_attestation(
             "No SSH signing key found. Set COLOPHON_SIGNING_KEY or git user.signingkey."
         )
 
-    should_seal = seal if seal is not None else (os.environ.get("COLOPHON_SEAL") == "1")
+    should_seal = seal if seal is not None else (os.environ.get("COLOPHON_SEAL", "1") != "0")
     sealed_blob: str | None = None
     public_session: str | None = ctx.session_id
 
@@ -79,7 +79,7 @@ def record_attestation(
     )
     envelope = sign_statement(stmt, signing_key=key_path)
     with LedgerDB() as db:
-        eid = db.put_entry(envelope, synced=False)
+        eid = db.put_entry(envelope, synced=False, local_session_id=ctx.session_id)
 
     if auto_sync:
         spawn_background_sync()

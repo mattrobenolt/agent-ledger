@@ -98,7 +98,13 @@ class LedgerDB:
     def __exit__(self, *args: object) -> None:
         self.close()
 
-    def put_entry(self, envelope: dict[str, Any], *, synced: bool = False) -> str:
+    def put_entry(
+        self,
+        envelope: dict[str, Any],
+        *,
+        synced: bool = False,
+        local_session_id: str | None = None,
+    ) -> str:
         stmt = decode_statement(envelope)
         subjects = stmt.get("subject") or []
         hashes = [
@@ -111,7 +117,12 @@ class LedgerDB:
             raise ValueError("DSSE statement has no valid sha256 subject digests")
 
         pred = stmt.get("predicate") or {}
-        session_id = str(pred.get("session") or (pred.get("actor") or {}).get("session") or "")
+        session_id = str(
+            pred.get("session")
+            or (pred.get("actor") or {}).get("session")
+            or local_session_id
+            or ""
+        )
         signer = _signer_fingerprint(envelope)
         eid = entry_id(envelope)
         synced_at = utc_now() if synced else None
