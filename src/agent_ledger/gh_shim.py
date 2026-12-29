@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import subprocess
 import sys
@@ -11,6 +12,8 @@ from pathlib import Path
 
 from .context import AgentContext, detect_context
 from .db import LedgerDB
+from .spec import git_commit_uri, github_subject_uri
+from .sync import spawn_background_sync
 from .util import debug, find_real_binary, parse_github_url
 
 TRACKED_PAIRS = frozenset(
@@ -20,6 +23,7 @@ TRACKED_PAIRS = frozenset(
         ("pr", "create"),
         ("pr", "comment"),
         ("pr", "review"),
+        ("pr", "merge"),
     }
 )
 
@@ -109,6 +113,56 @@ def inject_attribution_comment(argv: list[str], ctx: AgentContext) -> tuple[list
     return out, temp_files
 
 
+def _record_pr_merge(real_gh: str, args: list[str], ctx: AgentContext) -> None:
+    """Link a GitHub squash/merge commit SHA back to the merged PR."""
+    repo_flag = extract_flag_value(args, "--repo", "-R")
+    # Positional arg after `pr merge` (optional PR number/URL/branch)
+    positionals: list[str] = []
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg in ("-R", "--repo", "-t", "--subject", "-b", "--body", "-F", "--body-file"):
+            i += 2
+            continue
+        if not arg.startswith("-"):
+            positionals.append(arg)
+        i += 1
+    pr_ref = positionals[2] if len(positionals) > 2 else None
+
+    cmd = [real_gh, "pr", "view"]
+    if pr_ref:
+        cmd.append(pr_ref)
+    if repo_flag:
+        cmd.extend(["-R", repo_flag])
+    cmd.extend(["--json", "url,mergeCommit,title"])
+
+    res = subprocess.run(
+        cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=10
+    )
+    if res.returncode != 0 or not res.stdout.strip():
+        return
+    data = json.loads(res.stdout)
+    url = str(data.get("url") or "")
+    merge_sha = str((data.get("mergeCommit") or {}).get("oid") or "")
+    parsed = parse_github_url(url)
+    if not parsed or not merge_sha:
+        return
+
+    pr_uri = github_subject_uri("pr", parsed["repo"], parsed["external_id"])
+    with LedgerDB() as db:
+        db.record_artifact(
+            ctx,
+            kind="commit",
+            repo=parsed["repo"],
+            external_id=merge_sha,
+            subject_uri=git_commit_uri(merge_sha),
+            url=url,
+            title=data.get("title"),
+            alias_of_uri=pr_uri,
+            metadata={"via": "gh pr merge"},
+        )
+
+
 def main(argv: list[str] | None = None) -> int:
     args = argv if argv is not None else sys.argv[1:]
     shim_dir = os.environ.get("AGENT_LEDGER_SHIM_DIR")
@@ -122,6 +176,16 @@ def main(argv: list[str] | None = None) -> int:
 
     if ctx is None or (noun, verb) not in TRACKED_PAIRS:
         os.execv(real_gh, [real_gh, *args])
+
+    if (noun, verb) == ("pr", "merge"):
+        proc = subprocess.run([real_gh, *args])
+        if proc.returncode == 0:
+            try:
+                _record_pr_merge(real_gh, args, ctx)
+                spawn_background_sync()
+            except Exception as exc:
+                debug(f"gh pr merge record failed: {exc}")
+        return proc.returncode
 
     modified_args, temp_files = inject_attribution_comment(args, ctx)
     try:
@@ -152,6 +216,7 @@ def main(argv: list[str] | None = None) -> int:
                         title=title,
                         metadata={"via": f"gh {noun} {verb}"},
                     )
+                spawn_background_sync()
         except Exception as exc:
             debug(f"gh record failed: {exc}")
 

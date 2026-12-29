@@ -9,6 +9,7 @@ from pathlib import Path
 
 from .context import AgentContext, detect_context
 from .db import LedgerDB
+from .sync import spawn_background_sync
 from .util import debug, find_real_binary, git_output, git_patch_id, git_repo_identity
 
 TRACKED_SUBCOMMANDS = frozenset({"commit", "cherry-pick", "merge", "rebase", "revert", "am"})
@@ -223,6 +224,7 @@ def main(argv: list[str] | None = None) -> int:
             _record_post_git(
                 ctx, real_git, subcommand, sub_args, old_head, cwd=eff_cwd, git_dir=git_dir
             )
+            spawn_background_sync()
         except Exception as exc:
             debug(f"git record failed: {exc}")
 

@@ -7,6 +7,8 @@ import os
 import stat
 import subprocess
 import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -54,6 +56,14 @@ elif args[:2] == ["issue", "comment"]:
     print("https://github.com/acme/widgets/issues/42#issuecomment-123456")
 elif args[:2] == ["pr", "list"]:
     print("#99\\tFix widget")
+elif args[:2] == ["pr", "merge"]:
+    print("Squashed and merged pull request #99")
+elif args[:2] == ["pr", "view"]:
+    print(json.dumps({{
+        "url": "https://github.com/acme/widgets/pull/99",
+        "title": "Add feature",
+        "mergeCommit": {{"oid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}},
+    }}))
 """
 
 
@@ -360,6 +370,145 @@ def test_multi_machine_dsse_sync_and_remote_lookup(harness: Harness) -> None:
         assert blame_b[0]["sha"] == commit_sha
         assert blame_b[0]["agent"]["agent_name"] == "steve"
         assert blame_b[0]["agent"]["verified"]
+
+        # Remote session lookup + offline verify from empty DB
+        remote_sess = json.loads(
+            harness.run(
+                ["agent-ledger", "session", "01a2bed0", "--remote", remote_url, "--json"],
+                agent=False,
+                extra={"AGENT_LEDGER_DB": str(machine_b_db)},
+            ).stdout
+        )
+        assert len(remote_sess["artifacts"]) == 2
+
+        entry_id_to_verify = who_lin[0]["entry_id"]
+        verify_out = json.loads(
+            harness.run(
+                ["agent-ledger", "verify", entry_id_to_verify, "--remote", remote_url, "--json"],
+                agent=False,
+                extra={"AGENT_LEDGER_DB": str(machine_b_db)},
+            ).stdout
+        )
+        assert verify_out["ok"] is True
+        assert verify_out["sig_ok"] is True
+        assert verify_out["principal_ok"] is True
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        store.close()
+
+
+def test_gh_pr_squash_merge_bridges_commit_to_pr(harness: Harness) -> None:
+    key_path = harness.root / "id_ed25519"
+    subprocess.run(
+        ["ssh-keygen", "-t", "ed25519", "-N", "", "-f", str(key_path), "-q"],
+        check=True,
+    )
+    principal = f"ssh:{ssh_pubkey_fingerprint(read_pubkey_line(key_path))}"
+
+    httpd, store = make_server("127.0.0.1", 0, harness.root / "merge_server.db")
+    remote_url = f"http://127.0.0.1:{httpd.server_address[1]}"
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+
+    try:
+        harness.run(["gh", "pr", "create", "-t", "Add feature", "-b", "Desc"], agent=True)
+        harness.run(["gh", "pr", "merge", "99", "--squash"], agent=True)
+        harness.run(
+            [
+                "agent-ledger",
+                "sync",
+                "--remote",
+                remote_url,
+                "--signing-key",
+                str(key_path),
+                "--principal",
+                principal,
+            ],
+            agent=False,
+        )
+
+        # Fresh machine looks up the GitHub squash merge commit SHA -> resolves via public ledger
+        squash_sha = "a" * 40
+        machine_b_db = harness.root / "machine_b_merge.db"
+        who = json.loads(
+            harness.run(
+                ["agent-ledger", "who", squash_sha, "--remote", remote_url, "--json"],
+                agent=False,
+                extra={"AGENT_LEDGER_DB": str(machine_b_db)},
+            ).stdout
+        )
+        assert len(who) >= 1
+        assert who[0]["agent_name"] == "steve"
+        assert who[0]["verified"] is True
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        store.close()
+
+
+def test_background_auto_sync_and_parallel_agents(harness: Harness) -> None:
+    key_path = harness.root / "id_ed25519"
+    subprocess.run(
+        ["ssh-keygen", "-t", "ed25519", "-N", "", "-f", str(key_path), "-q"],
+        check=True,
+    )
+    principal = f"ssh:{ssh_pubkey_fingerprint(read_pubkey_line(key_path))}"
+
+    httpd, store = make_server("127.0.0.1", 0, harness.root / "parallel_server.db")
+    remote_url = f"http://127.0.0.1:{httpd.server_address[1]}"
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+
+    try:
+        # 8 parallel agent processes attesting simultaneously with background auto-sync enabled
+        def _worker(idx: int) -> None:
+            harness.run(
+                [
+                    "agent-ledger",
+                    "attest",
+                    f"linear:comment:parallel-{idx}",
+                    "--kind",
+                    "linear.comment",
+                ],
+                agent=True,
+                extra={
+                    "PI_SESSION_ID": f"sess-parallel-{idx:02d}",
+                    "AGENT_NAME": f"worker-{idx}",
+                    "AGENT_LEDGER_REMOTE": remote_url,
+                    "AGENT_LEDGER_SIGNING_KEY": str(key_path),
+                    "AGENT_LEDGER_PRINCIPAL": principal,
+                },
+            )
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            list(pool.map(_worker, range(8)))
+
+        # Wait up to 5s for background syncs to finish landing all 8 entries
+        machine_b_db = harness.root / "machine_b_parallel.db"
+        deadline = time.monotonic() + 5.0
+        found = 0
+        while time.monotonic() < deadline:
+            found = 0
+            for idx in range(8):
+                res = harness.run(
+                    [
+                        "agent-ledger",
+                        "who",
+                        f"linear:comment:parallel-{idx}",
+                        "--remote",
+                        remote_url,
+                        "--json",
+                    ],
+                    agent=False,
+                    extra={"AGENT_LEDGER_DB": str(machine_b_db)},
+                    check=False,
+                )
+                if res.returncode == 0 and json.loads(res.stdout):
+                    found += 1
+            if found == 8:
+                break
+            time.sleep(0.2)
+
+        assert found == 8, f"expected 8 auto-synced entries, got {found}"
     finally:
         httpd.shutdown()
         httpd.server_close()

@@ -2,15 +2,32 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+import subprocess
+import sys
 import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from .signing import read_pubkey_line, resolve_principal, resolve_signing_key, sign_statement
-from .spec import build_statement, entry_id, git_commit_uri, git_patch_uri, github_subject_uri
+from .signing import (
+    read_pubkey_line,
+    resolve_principal,
+    resolve_signing_key,
+    sign_statement,
+    ssh_pubkey_fingerprint,
+    verify_dsse,
+)
+from .spec import (
+    build_statement,
+    decode_statement,
+    entry_id,
+    git_commit_uri,
+    git_patch_uri,
+    github_subject_uri,
+)
 
 if TYPE_CHECKING:
     from .db import LedgerDB
@@ -128,3 +145,99 @@ def remote_lookup(remote_url: str, hashes: list[str]) -> dict[str, list[dict[str
         return {}
     resp = _http_json("POST", f"{remote_url.rstrip('/')}/api/v1/index/retrieve", {"hashes": hashes})
     return resp.get("results", {})
+
+
+def remote_session(remote_url: str, session_id: str, *, limit: int = 50) -> list[dict[str, Any]]:
+    """List entries for a session from a remote public ledger."""
+    resp = _http_json(
+        "POST",
+        f"{remote_url.rstrip('/')}/api/v1/index/retrieve",
+        {"session": session_id, "limit": limit},
+    )
+    return resp.get("entries", [])
+
+
+def remote_get_entry(remote_url: str, eid: str) -> dict[str, Any]:
+    """Fetch one DSSE log entry by content hash."""
+    return _http_json("GET", f"{remote_url.rstrip('/')}/api/v1/log/entries/{eid}")
+
+
+def _fetch_github_pubkeys(username: str) -> set[str]:
+    keys: set[str] = set()
+    headers = {"User-Agent": "agent-ledger/0.1"}
+
+    req1 = urllib.request.Request(f"https://github.com/{username}.keys", headers=headers)
+    with (
+        contextlib.suppress(OSError, urllib.error.URLError),
+        urllib.request.urlopen(req1, timeout=10.0) as resp,
+    ):
+        for line in resp.read().decode("utf-8", errors="replace").splitlines():
+            parts = line.strip().split()
+            if len(parts) >= 2:
+                keys.add(f"{parts[0]} {parts[1]}")
+
+    req2 = urllib.request.Request(
+        f"https://api.github.com/users/{username}/ssh_signing_keys",
+        headers={**headers, "Accept": "application/vnd.github+json"},
+    )
+    with (
+        contextlib.suppress(OSError, urllib.error.URLError, ValueError),
+        urllib.request.urlopen(req2, timeout=10.0) as resp,
+    ):
+        for item in json.loads(resp.read().decode("utf-8")):
+            raw = str(item.get("key") or "").strip().split()
+            if len(raw) >= 2:
+                keys.add(f"{raw[0]} {raw[1]}")
+
+    return keys
+
+
+def verify_entry_offline(entry: dict[str, Any]) -> dict[str, Any]:
+    """Independently verify entry ID, DSSE SSH signature, and principal key ownership."""
+    env = entry.get("envelope", entry)
+    expected_id = entry_id(env)
+    id_ok = entry.get("id") in (None, expected_id)
+    sig_ok = verify_dsse(env)
+
+    stmt = decode_statement(env)
+    pred = stmt.get("predicate", {})
+    actor = pred.get("actor", {})
+    principal = str(actor.get("principal") or "")
+    sigs = env.get("signatures") or []
+    keyids = [str(s.get("keyid") or "") for s in sigs if isinstance(s, dict)]
+
+    principal_ok = False
+    if principal.startswith("ssh:"):
+        fp = principal[4:]
+        principal_ok = any(ssh_pubkey_fingerprint(k) == fp for k in keyids if k)
+    elif principal.startswith("github:"):
+        allowed = _fetch_github_pubkeys(principal[7:])
+        principal_ok = any(k in allowed for k in keyids)
+
+    return {
+        "ok": bool(id_ok and sig_ok and principal_ok),
+        "id": expected_id,
+        "id_ok": id_ok,
+        "sig_ok": sig_ok,
+        "principal_ok": principal_ok,
+        "principal": principal,
+        "kind": pred.get("kind"),
+        "actor": actor,
+        "ts": pred.get("ts"),
+    }
+
+
+def spawn_background_sync() -> None:
+    """Fire-and-forget detached sync when AGENT_LEDGER_REMOTE is configured."""
+    if not default_remote_url():
+        return
+    if os.environ.get("AGENT_LEDGER_AUTO_SYNC", "1") == "0":
+        return
+    with contextlib.suppress(OSError):
+        subprocess.Popen(
+            [sys.executable, "-m", "agent_ledger.cli", "sync", "--quiet"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )

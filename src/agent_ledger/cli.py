@@ -24,7 +24,15 @@ from .spec import (
     git_patch_uri,
     subject_hash,
 )
-from .sync import default_remote_url, remote_lookup, sync_pending
+from .sync import (
+    default_remote_url,
+    remote_get_entry,
+    remote_lookup,
+    remote_session,
+    spawn_background_sync,
+    sync_pending,
+    verify_entry_offline,
+)
 from .util import debug, find_real_binary, git_output, git_patch_id, parse_github_url
 
 _REPO_REF_RE = re.compile(r"^(?P<repo>[^/\s]+/[^#\s]+)#(?P<num>\d+)$")
@@ -210,6 +218,7 @@ def _cmd_attest(args: argparse.Namespace) -> int:
             alias_of_uri=args.alias_of,
             metadata=ext or None,
         )
+    spawn_background_sync()
 
     out = {
         "subject_uri": subject_uri,
@@ -239,7 +248,7 @@ def _cmd_sync(args: argparse.Namespace) -> int:
         )
     if args.json:
         print(json.dumps(stats, indent=2))
-    else:
+    elif not args.quiet:
         print(f"synced={stats['synced']} failed={stats['failed']}")
     return 0 if stats["failed"] == 0 else 1
 
@@ -264,6 +273,29 @@ def _cmd_recent(args: argparse.Namespace) -> int:
 def _cmd_session(args: argparse.Namespace) -> int:
     with LedgerDB() as db:
         sess, arts = db.session_artifacts(args.session_id)
+
+    remote = args.remote or default_remote_url()
+    if not sess and remote:
+        try:
+            entries = remote_session(remote, args.session_id)
+        except Exception as exc:
+            debug(f"remote session lookup failed: {exc}")
+            entries = []
+        if entries:
+            rows = [_remote_entry_to_row(e, target=e.get("id", "")[:12]) for e in entries]
+            first = rows[0]
+            sess = {
+                "session_id": first["session_id"],
+                "agent": first["agent"],
+                "agent_name": first["agent_name"],
+                "model": first["model"],
+                "provider": None,
+                "session_file": None,
+                "first_seen_at": rows[-1]["created_at"],
+                "last_seen_at": first["created_at"],
+            }
+            arts = rows
+
     if args.json:
         print(json.dumps({"session": sess, "artifacts": arts}, indent=2))
         return 0 if sess else 1
@@ -280,9 +312,37 @@ def _cmd_session(args: argparse.Namespace) -> int:
     print(f"artifacts ({len(arts)}):")
     for a in arts:
         ext = a["external_id"][:10] if a["kind"] == "commit" else a["external_id"]
-        title = (a.get("title") or "").replace("\n", " ")[:60]
-        print(f"  {a['created_at']}  {a['kind']:<10}  {a['repo']} {ext:<10}  {title}")
+        title = (a.get("title") or a.get("subject_hash", "")[:16]).replace("\n", " ")[:60]
+        print(f"  {a['created_at']}  {a['kind']:<14}  {a['repo']} {ext:<12}  {title}")
     return 0
+
+
+def _cmd_verify(args: argparse.Namespace) -> int:
+    target = args.entry
+    p = Path(target)
+    if p.exists():
+        entry = json.loads(p.read_text(encoding="utf-8"))
+    else:
+        remote = args.remote or default_remote_url()
+        if not remote:
+            sys.stderr.write("agent-ledger: pass --remote URL or a local DSSE JSON file path\n")
+            return 1
+        entry = remote_get_entry(remote, target)
+
+    result = verify_entry_offline(entry)
+    if args.json:
+        print(json.dumps(result, indent=2))
+    else:
+        status = "VERIFIED" if result["ok"] else "FAILED"
+        print(f"{status}  entry={result['id']}")
+        print(
+            f"  id_ok={result['id_ok']}  sig_ok={result['sig_ok']}  "
+            f"principal_ok={result['principal_ok']}"
+        )
+        print(f"  principal: {result['principal']}")
+        print(f"  kind:      {result['kind']}")
+        print(f"  session:   {result['actor'].get('session')}")
+    return 0 if result["ok"] else 1
 
 
 def _cmd_sessions(args: argparse.Namespace) -> int:
@@ -596,7 +656,7 @@ for _arg in "$@"; do
 done
 
 case "${{_w1}}:${{_w2}}" in
-  issue:create|issue:comment|pr:create|pr:comment|pr:review)
+  issue:create|issue:comment|pr:create|pr:comment|pr:review|pr:merge)
     export AGENT_LEDGER_SHIM_DIR="$SHIM_DIR"
     export AGENT_LEDGER_REAL_GH="$REAL_GH"
     export PYTHONPATH="{src_dir}${{PYTHONPATH:+:$PYTHONPATH}}"
@@ -660,6 +720,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--principal", help="Principal identity, e.g. github:mattrobenolt or ssh:SHA256:..."
     )
     p_sync.add_argument("--limit", type=int, default=100)
+    p_sync.add_argument("--quiet", action="store_true")
     p_sync.add_argument("--json", action="store_true")
     p_sync.set_defaults(func=_cmd_sync)
 
@@ -672,8 +733,17 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_sess = sub.add_parser("session", help="Show everything a session created")
     p_sess.add_argument("session_id", help="Full or prefix session ID")
+    p_sess.add_argument("--remote", help="Remote public ledger URL (default: $AGENT_LEDGER_REMOTE)")
     p_sess.add_argument("--json", action="store_true")
     p_sess.set_defaults(func=_cmd_session)
+
+    p_ver = sub.add_parser(
+        "verify", help="Independently verify a DSSE entry's signature and principal key ownership"
+    )
+    p_ver.add_argument("entry", help="Entry ID (64-hex) or path to a local DSSE JSON file")
+    p_ver.add_argument("--remote", help="Remote public ledger URL (default: $AGENT_LEDGER_REMOTE)")
+    p_ver.add_argument("--json", action="store_true")
+    p_ver.set_defaults(func=_cmd_verify)
 
     p_sessions = sub.add_parser("sessions", help="List recorded agent sessions")
     p_sessions.add_argument("--limit", type=int, default=20)
