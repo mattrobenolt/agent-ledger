@@ -67,6 +67,16 @@ elif args[:2] == ["pr", "create"]:
     print("https://github.com/acme/widgets/pull/99")
 elif args[:2] == ["issue", "comment"]:
     print("https://github.com/acme/widgets/issues/42#issuecomment-123456")
+elif args[:2] == ["issue", "list"]:
+    state_val = os.environ.get("FAKE_ISSUE_STATE", "OPEN")
+    print(json.dumps([{{
+        "number": 42,
+        "id": "I_kwDO_test42",
+        "url": "https://github.com/acme/widgets/issues/42",
+        "title": "Fix flaky test",
+        "state": state_val,
+        "author": {{"login": "mattrobenolt"}},
+    }}]))
 elif args[:2] == ["pr", "list"]:
     if "--json" in args:
         print(json.dumps([{{
@@ -911,3 +921,112 @@ def test_key_policy_linear_module_and_gh_pr_list(harness: Harness, tmp_path: Pat
     assert len(gh_list) == 1
     assert gh_list[0]["number"] == 99
     assert gh_list[0]["provenance"]["session"] == SESSION_ID
+
+
+def test_watch_tree_cache_and_git_conflict_rebase_cherry_pick(
+    harness: Harness, tmp_path: Path
+) -> None:
+    # 1. Watch detects OPEN -> CLOSED transition on an agent-authored issue and runs --on-event.
+    harness.run(["gh", "issue", "create", "-t", "Flaky", "-b", "Details"], agent=True)
+    watch_state = tmp_path / "watch_state.json"
+    hook_out = tmp_path / "hook_fired.txt"
+
+    first = json.loads(
+        harness.run(
+            ["colo", "watch", "--once", "--state-file", str(watch_state), "--json"],
+            agent=False,
+            extra={"FAKE_ISSUE_STATE": "OPEN"},
+        ).stdout
+    )
+    assert first == []
+
+    second = json.loads(
+        harness.run(
+            [
+                "colo",
+                "watch",
+                "--once",
+                "--state-file",
+                str(watch_state),
+                "--on-event",
+                f'printf "%s:%s" "$COLOPHON_EVENT" "$COLOPHON_SESSION_ID" > {hook_out}',
+                "--json",
+            ],
+            agent=False,
+            extra={"FAKE_ISSUE_STATE": "CLOSED"},
+        ).stdout
+    )
+    assert len(second) == 1
+    assert second[0]["event"] == "issue.closed"
+    assert second[0]["session"] == SESSION_ID
+    assert hook_out.read_text(encoding="utf-8") == f"issue.closed:{SESSION_ID}"
+
+    # 2. colo tree and colo cache info/prune (unsynced entries are never pruned).
+    tree_out = json.loads(harness.run(["colo", "tree", "--json"], agent=False).stdout)
+    assert tree_out["session_id"] == SESSION_ID
+    assert len(tree_out["entries"]) >= 1
+
+    cinfo = json.loads(harness.run(["colo", "cache", "info", "--json"], agent=False).stdout)
+    assert cinfo["unsynced"] >= 1
+    cprune = json.loads(
+        harness.run(["colo", "cache", "prune", "--older-than", "0", "--json"], agent=False).stdout
+    )
+    assert cprune["pruned"] == 0  # unsynced outbox items are protected
+
+    # 3. git cherry-pick records cherry_picked_from relation & resolves via same-signer traversal.
+    (harness.repo_dir / "base.txt").write_text("v1\n", encoding="utf-8")
+    harness.run(["git", "add", "base.txt"], agent=False)
+    harness.run(["git", "commit", "-m", "base"], agent=False)
+
+    harness.run(["git", "checkout", "-b", "side"], agent=False)
+    (harness.repo_dir / "pick.txt").write_text("picked\n", encoding="utf-8")
+    harness.run(["git", "add", "pick.txt"], agent=True)
+    harness.run(["git", "commit", "-m", "side commit"], agent=True)
+    side_sha = harness.run(["git", "rev-parse", "HEAD"], agent=False).stdout.strip()
+
+    harness.run(["git", "checkout", "main"], agent=False)
+    harness.run(["git", "cherry-pick", side_sha], agent=True)
+    picked_sha = harness.run(["git", "rev-parse", "HEAD"], agent=False).stdout.strip()
+    who_pick = json.loads(harness.run(["colo", "who", picked_sha, "--json"], agent=False).stdout)
+    assert len(who_pick) >= 1
+    assert any(r["relation"] == "cherry_picked_from" for r in who_pick[0].get("related", []))
+
+    # 4. Real conflict-paused `git rebase --continue` records rebased commit.
+    harness.run(["git", "checkout", "-b", "conflict-feat", "HEAD~1"], agent=False)
+    (harness.repo_dir / "base.txt").write_text("agent version\n", encoding="utf-8")
+    harness.run(["git", "add", "base.txt"], agent=True)
+    harness.run(["git", "commit", "-m", "agent edits base"], agent=True)
+
+    harness.run(["git", "checkout", "main"], agent=False)
+    (harness.repo_dir / "base.txt").write_text("main version\n", encoding="utf-8")
+    harness.run(["git", "add", "base.txt"], agent=False)
+    harness.run(["git", "commit", "-m", "main edits base"], agent=False)
+
+    harness.run(["git", "checkout", "conflict-feat"], agent=False)
+    reb = harness.run(["git", "rebase", "main"], agent=True, check=False)
+    assert reb.returncode != 0  # conflict paused
+    (harness.repo_dir / "base.txt").write_text("resolved version\n", encoding="utf-8")
+    harness.run(["git", "add", "base.txt"], agent=True)
+    harness.run(
+        ["git", "rebase", "--continue"],
+        agent=True,
+        extra={"GIT_EDITOR": "true"},
+    )
+    resolved_sha = harness.run(["git", "rev-parse", "HEAD"], agent=False).stdout.strip()
+    who_reb = json.loads(harness.run(["colo", "who", resolved_sha, "--json"], agent=False).stdout)
+    assert len(who_reb) >= 1
+    assert who_reb[0]["session"] == SESSION_ID
+
+    # 5. colo doctor rejects an RSA-2048 signing key with non-zero exit.
+    rsa2048 = tmp_path / "id_rsa_2048"
+    subprocess.run(
+        ["ssh-keygen", "-t", "rsa", "-b", "2048", "-N", "", "-f", str(rsa2048), "-q"], check=True
+    )
+    doc_res = harness.run(
+        ["colo", "doctor", "--json"],
+        agent=False,
+        extra={"COLOPHON_SIGNING_KEY": str(rsa2048)},
+        check=False,
+    )
+    assert doc_res.returncode == 1
+    assert json.loads(doc_res.stdout)["key_policy_ok"] is False

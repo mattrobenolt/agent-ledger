@@ -7,6 +7,7 @@ import os
 import shutil
 import stat
 import sys
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -60,9 +61,11 @@ from .render import (
     console,
     render_doctor,
     render_inspect,
+    render_session_tree,
     render_who,
     short_session,
 )
+from .watch import default_watch_state_path, run_watch_loop
 
 
 def _follow_same_signer_relations(
@@ -614,6 +617,148 @@ def serve(host: str, port: int, db: str) -> None:
     finally:
         httpd.server_close()
         store.close()
+
+
+@main.command()
+@click.argument("session_id", required=False, default=None)
+@click.option("--remote", default=None, help="Remote Colophon URL.")
+@click.option("--json", "as_json", is_flag=True)
+def tree(session_id: str | None, remote: str | None, as_json: bool) -> None:
+    """Render a provenance tree for a session (defaults to the most recent local session)."""
+    with LedgerDB() as db:
+        sid = session_id
+        if not sid:
+            recent_sessions = db.list_sessions(limit=1)
+            if not recent_sessions:
+                raise click.ClickException("No sessions cached locally yet.")
+            sid = str(recent_sessions[0]["session_id"])
+
+        entries = db.by_session(sid)
+        records = [normalize_entry(e, source="cache", deep_enrich=True) for e in entries]
+
+        remote_url = remote or default_remote_url()
+        if (not records or remote) and remote_url:
+            seen_ids = {r["id"] for r in records}
+            try:
+                for e in remote_session(remote_url, sid):
+                    eid = str(e.get("id", ""))
+                    if eid in seen_ids:
+                        continue
+                    seen_ids.add(eid)
+                    env = e.get("envelope")
+                    if isinstance(env, dict):
+                        db.put_entry(env, synced=True)
+                    records.append(normalize_entry(e, source="remote", deep_enrich=True))
+            except Exception as exc:
+                debug(f"remote tree lookup failed: {exc}")
+
+    if not records:
+        raise click.ClickException(f"Unknown session: {sid}")
+    full_sid = str(records[0].get("session") or sid)
+    if as_json:
+        click.echo(json.dumps({"session_id": full_sid, "entries": records}, indent=2))
+        return
+    render_session_tree(full_sid, records)
+
+
+@main.command()
+@click.option("-R", "--repo", default=None, help="Repository (owner/repo).")
+@click.option("-n", "--limit", default=30, type=int, show_default=True)
+@click.option(
+    "--interval", default=30, type=int, show_default=True, help="Poll interval (seconds)."
+)
+@click.option("--once", is_flag=True, help="Run a single poll pass and exit.")
+@click.option("--remote", default=None, help="Remote Colophon URL.")
+@click.option(
+    "--state-file",
+    default=None,
+    help=f"Watch state JSON path (default: {default_watch_state_path()}).",
+)
+@click.option(
+    "--on-event",
+    default=None,
+    help="Shell command to run on each event (COLOPHON_EVENT/URL/SESSION_ID/OPEN_CMD).",
+)
+@click.option("--json", "as_json", is_flag=True, help="Emit events as JSON.")
+def watch(
+    repo: str | None,
+    limit: int,
+    interval: int,
+    once: bool,
+    remote: str | None,
+    state_file: str | None,
+    on_event: str | None,
+    as_json: bool,
+) -> None:
+    """Watch agent-authored GitHub PRs and issues for state changes to wake sessions."""
+    s_path = Path(state_file).expanduser() if state_file else None
+
+    def _emit(ev: dict[str, Any]) -> None:
+        if as_json:
+            return
+        sid = short_session(str(ev.get("session") or "")) or "sealed"
+        console.print(
+            f"[green]{ev['event']}[/green]  #{ev['number']} {ev['title']}  "
+            f"[cyan]session:{sid}[/cyan]  [dim]{ev['url']}[/dim]"
+        )
+        if ev.get("open_command"):
+            console.print(f"  [dim]resume: {' '.join(ev['open_command'])}[/dim]")
+
+    try:
+        events = run_watch_loop(
+            repo=repo,
+            limit=limit,
+            interval=interval,
+            once=once,
+            remote=remote,
+            state_path=s_path,
+            on_event=on_event,
+            emit=_emit,
+        )
+    except KeyboardInterrupt:
+        return
+    if as_json:
+        click.echo(json.dumps(events, indent=2))
+
+
+@main.group("cache")
+def cache_group() -> None:
+    """Inspect or prune the local SQLite DSSE cache."""
+
+
+@cache_group.command("info")
+@click.option("--json", "as_json", is_flag=True)
+def cache_info_cmd(as_json: bool) -> None:
+    """Show local cache size, entry counts, and timestamp span."""
+    with LedgerDB() as db:
+        info = db.cache_info()
+    if as_json:
+        click.echo(json.dumps(info, indent=2))
+        return
+    kb = info["size_bytes"] / 1024
+    console.print(
+        f"[bold]{info['path']}[/bold]  ({kb:.1f} KiB)  "
+        f"total={info['total']}  synced={info['synced']}  unsynced={info['unsynced']}"
+    )
+    if info["oldest_ts"]:
+        console.print(f"  [dim]span: {info['oldest_ts']} .. {info['newest_ts']}[/dim]")
+
+
+@cache_group.command("prune")
+@click.option("--older-than", default=30, type=int, show_default=True, help="Days to retain.")
+@click.option("--dry-run", is_flag=True, help="Count entries without deleting.")
+@click.option("--json", "as_json", is_flag=True)
+def cache_prune_cmd(older_than: int, dry_run: bool, as_json: bool) -> None:
+    """Prune synced cache entries older than N days (never deletes unsynced outbox items)."""
+    cutoff = (datetime.now(UTC) - timedelta(days=older_than)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    with LedgerDB() as db:
+        pruned = db.prune_synced(before_iso=cutoff, dry_run=dry_run)
+    payload = {"pruned": pruned, "before": cutoff, "dry_run": dry_run}
+    if as_json:
+        click.echo(json.dumps(payload, indent=2))
+        return
+    verb = "would prune" if dry_run else "pruned"
+    click.echo(f"{verb} {pruned} synced cache entry/entries older than {cutoff}")
 
 
 @main.group("config")

@@ -227,3 +227,41 @@ class LedgerDB:
             (limit,),
         ).fetchall()
         return [dict(r) for r in rows]
+
+    def cache_info(self) -> dict[str, Any]:
+        row = self.conn.execute(
+            """
+            SELECT COUNT(*) AS total,
+                   SUM(CASE WHEN synced_at IS NOT NULL THEN 1 ELSE 0 END) AS synced,
+                   SUM(CASE WHEN synced_at IS NULL THEN 1 ELSE 0 END) AS unsynced,
+                   MIN(ts) AS oldest_ts,
+                   MAX(ts) AS newest_ts
+            FROM entries
+            """
+        ).fetchone()
+        size_bytes = self.path.stat().st_size if self.path.is_file() else 0
+        return {
+            "path": str(self.path),
+            "size_bytes": size_bytes,
+            "total": int(row["total"] or 0),
+            "synced": int(row["synced"] or 0),
+            "unsynced": int(row["unsynced"] or 0),
+            "oldest_ts": row["oldest_ts"],
+            "newest_ts": row["newest_ts"],
+        }
+
+    def prune_synced(self, *, before_iso: str, dry_run: bool = False) -> int:
+        """Delete only already-synced cache rows older than `before_iso` (never unsynced outbox)."""
+        rows = self.conn.execute(
+            "SELECT id FROM entries WHERE synced_at IS NOT NULL AND ts < ?",
+            (before_iso,),
+        ).fetchall()
+        ids = [r["id"] for r in rows]
+        if not ids or dry_run:
+            return len(ids)
+        with self.conn:
+            for eid in ids:
+                self.conn.execute("DELETE FROM key_index WHERE entry_id = ?", (eid,))
+                self.conn.execute("DELETE FROM entries WHERE id = ?", (eid,))
+        self.conn.execute("VACUUM")
+        return len(ids)

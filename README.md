@@ -141,7 +141,11 @@ colo session <session-id-prefix-or-suffix>
 # Record any custom or non-git artifact (pass --session outside an agent shell)
 colo attest linear:uuid:9f3c... --session my-session-id
 
-# Inspect local cache, flush pending syncs, or emit JSON Schema
+# Inspect local cache, render a session tree, watch for closed issues/merged PRs
+colo tree
+colo watch --once --on-event 'echo "$COLOPHON_EVENT -> $COLOPHON_OPEN_CMD"'
+colo cache info
+colo cache prune --older-than 30
 colo status
 colo sync
 colo schema statement

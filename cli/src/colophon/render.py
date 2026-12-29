@@ -8,6 +8,7 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
+from rich.tree import Tree
 
 console = Console(highlight=False)
 
@@ -227,6 +228,50 @@ def render_gh_list(
         )
 
     console.print(tbl)
+
+
+def _as_dict(value: object) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def render_session_tree(session_id: str, records: list[dict[str, Any]]) -> None:
+    color = _session_color(session_id)
+    first = records[0] if records else {}
+    local0 = _as_dict(first.get("local"))
+    unsealed0 = _as_dict(local0.get("unsealed"))
+    actor_parts = [unsealed0.get("agent"), unsealed0.get("model")]
+    actor_str = " · ".join(str(p) for p in actor_parts if p)
+    header = f"[{color} bold]session {session_id}[/{color} bold]"
+    if actor_str:
+        header += f"  [cyan]({actor_str})[/cyan]"
+
+    tree = Tree(header)
+    if unsealed0.get("rex_block"):
+        tree.add(f"[dim]rex:[/dim] {unsealed0['rex_block']}")
+    pi_meta = _as_dict(local0.get("pi"))
+    if pi_meta.get("file"):
+        tree.add(f"[dim]pi log:[/dim] [blue]{pi_meta['file']}[/blue]")
+
+    entries_branch = tree.add(f"[bold]attestations ({len(records)})[/bold]")
+    for r in records:
+        sig = "[green]✓[/green]" if r["verified"] else "[red]✗[/red]"
+        loc = _as_dict(r.get("local"))
+        git_meta = _as_dict(loc.get("git"))
+        if git_meta:
+            desc = (
+                f"[yellow]{str(git_meta['sha'])[:8]}[/yellow] {git_meta['subject']} "
+                f"[dim]({git_meta['repo']})[/dim]"
+            )
+        else:
+            desc = f"[dim]subject={str(r.get('subject') or '')[:14]}…[/dim]"
+        node = entries_branch.add(
+            f"{sig} [dim]{r['ts']}[/dim]  [bold]{r['id'][:12]}[/bold]  {desc}"
+        )
+        for rel in r.get("relations") or []:
+            if isinstance(rel, dict):
+                node.add(f"[dim]↳ {rel.get('type')}: {str(rel.get('digest') or '')[:16]}…[/dim]")
+
+    console.print(tree)
 
 
 def render_doctor(info: dict[str, Any]) -> None:

@@ -15,9 +15,9 @@ default:
 [group("ci")]
 check: lint::default test
 
-[doc("Run the Python CLI and Worker test suites")]
+[doc("Run the Python CLI, Worker, and browser extension test suites")]
 [group("test")]
-test: test-cli test-worker
+test: test-cli test-worker test-browser
 
 [doc("Run the Python CLI test suite")]
 [group("test")]
@@ -28,6 +28,11 @@ test-cli:
 [group("test")]
 test-worker:
     cd worker && node --experimental-strip-types --test test/*.test.mjs
+
+[doc("Run the browser extension WebCrypto tests")]
+[group("test")]
+test-browser:
+    cd extensions/browser && node --test test.mjs
 
 [doc("Run the local Python reference server")]
 [group("dev")]

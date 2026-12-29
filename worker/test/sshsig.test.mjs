@@ -86,3 +86,47 @@ for (const [label, keyType, bits, expectOk] of [
     }
   });
 }
+
+for (const alg of ['ML-DSA-65', 'ML-DSA-87']) {
+  test(`DSSE FIPS 204 post-quantum policy: ${alg}`, async () => {
+    const kp = await crypto.subtle.generateKey(alg, true, ['sign', 'verify']);
+    const spki = new Uint8Array(await crypto.subtle.exportKey('spki', kp.publicKey));
+    const spkiB64 = Buffer.from(spki).toString('base64');
+    const statement = {
+      _type: IN_TOTO_STATEMENT_TYPE,
+      subject: [{ name: 'primary', digest: { sha256: await sha256Hex(`pq:test:${alg}`) } }],
+      predicateType: 'https://github.com/mattrobenolt/colophon/provenance/v1',
+      predicate: { ts: '2026-12-29T00:00:00Z' },
+    };
+    const payloadBytes = new TextEncoder().encode(canonicalJson(statement));
+    const pae = dssePae(IN_TOTO_PAYLOAD_TYPE, payloadBytes);
+    const sig = new Uint8Array(await crypto.subtle.sign(alg, kp.privateKey, pae));
+
+    const env = {
+      payloadType: IN_TOTO_PAYLOAD_TYPE,
+      payload: Buffer.from(payloadBytes).toString('base64'),
+      signatures: [
+        {
+          keyid: `${alg.toLowerCase()}:${spkiB64}`,
+          sig: Buffer.from(sig).toString('base64'),
+        },
+      ],
+    };
+
+    const res = await validateAndVerifyDsse(env);
+    assert.equal(res.ok, true, `${alg} valid DSSE must verify: ${JSON.stringify(res)}`);
+    if (res.ok) {
+      assert.ok(res.signer.startsWith('SHA256:'));
+    }
+
+    // Tampered payload must fail verification
+    const tampered = {
+      ...env,
+      payload: Buffer.from(
+        canonicalJson({ ...statement, predicate: { ts: '2026-12-29T00:00:01Z' } }),
+      ).toString('base64'),
+    };
+    const badRes = await validateAndVerifyDsse(tampered);
+    assert.equal(badRes.ok, false, `${alg} tampered payload must fail`);
+  });
+}
