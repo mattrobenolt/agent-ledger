@@ -269,6 +269,79 @@ def _cmd_sessions(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_inspect(args: argparse.Namespace) -> int:
+    target = args.entry
+    p = Path(target)
+    source = "file"
+    if p.exists():
+        entry = json.loads(p.read_text(encoding="utf-8"))
+    else:
+        entry = None
+        if not args.remote_only:
+            with LedgerDB() as db:
+                row = db.conn.execute(
+                    "SELECT id, envelope_json, synced_at FROM entries WHERE id = ? OR id LIKE ? "
+                    "LIMIT 1",
+                    (target.lower(), target.lower() + "%"),
+                ).fetchone()
+                if row:
+                    entry = {
+                        "id": row["id"],
+                        "envelope": json.loads(row["envelope_json"]),
+                        "synced_at": row["synced_at"],
+                    }
+                    source = "cache"
+        if entry is None:
+            remote = args.remote or default_remote_url()
+            if not remote:
+                sys.stderr.write("agent-ledger: entry not in local cache and remote is disabled\n")
+                return 1
+            entry = remote_get_entry(remote, target.lower())
+            source = "remote"
+            env = entry.get("envelope")
+            if isinstance(env, dict):
+                with LedgerDB() as db:
+                    db.put_entry(env, synced=True)
+
+    rec = normalize_entry(
+        entry,
+        source=source,
+        include_envelope=args.include_envelope,
+        deep_enrich=True,
+    )
+    if args.json:
+        print(json.dumps(rec, indent=2))
+        return 0
+
+    sig = "verified" if rec["verified"] else "UNVERIFIED"
+    print(f"entry {rec['id']}  [{rec['source']}, {sig}]")
+    print(f"  when:    {rec['ts']}")
+    print(f"  signer:  {rec['signer']}")
+    local = rec.get("local") or {}
+    if local.get("signer_identity"):
+        print(f"  identity:{local['signer_identity']} (from allowed_signers)")
+    print(f"  session: {rec['session']}")
+    print(f"  subject: {rec['subject']}")
+    pi_meta = local.get("pi")
+    if pi_meta:
+        print("  pi session:")
+        print(f"    file:  {pi_meta['file']}")
+        if pi_meta.get("cwd"):
+            print(f"    cwd:   {pi_meta['cwd']}")
+        if pi_meta.get("model"):
+            print(f"    model: {pi_meta['model']}")
+        if pi_meta.get("started_at"):
+            print(f"    start: {pi_meta['started_at']}")
+    git_meta = local.get("git")
+    if git_meta:
+        print("  git commit (matched locally):")
+        print(f"    repo:    {git_meta['repo']}")
+        print(f"    sha:     {git_meta['sha']}")
+        print(f"    author:  {git_meta['author']}")
+        print(f"    subject: {git_meta['subject']}")
+    return 0
+
+
 def _cmd_verify(args: argparse.Namespace) -> int:
     target = args.entry
     p = Path(target)
@@ -711,6 +784,21 @@ def build_parser() -> argparse.ArgumentParser:
     p_sessions.add_argument("--limit", type=int, default=20)
     p_sessions.add_argument("--json", action="store_true")
     p_sessions.set_defaults(func=_cmd_sessions)
+
+    p_ins = sub.add_parser(
+        "inspect",
+        help="Fetch an opaque entry by ID and enrich it locally (signer, pi session, git commit)",
+    )
+    p_ins.add_argument("entry", help="Entry ID (64-hex or prefix) or local DSSE JSON file")
+    p_ins.add_argument("--remote", help="Remote public ledger URL (default: $AGENT_LEDGER_REMOTE)")
+    p_ins.add_argument(
+        "--remote-only", action="store_true", help="Bypass local cache and fetch from remote"
+    )
+    p_ins.add_argument(
+        "--include-envelope", action="store_true", help="Include raw DSSE envelope in --json output"
+    )
+    p_ins.add_argument("--json", action="store_true")
+    p_ins.set_defaults(func=_cmd_inspect)
 
     p_ver = sub.add_parser(
         "verify", help="Independently verify a DSSE entry's signature and optional GitHub key"

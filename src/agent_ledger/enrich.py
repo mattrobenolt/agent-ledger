@@ -1,14 +1,16 @@
-"""Client-side enrichment: reconstruct local git and pi session context from opaque GUIDs."""
+"""Client-side enrichment: reconstruct local signer, git, and pi session context from GUIDs."""
 
 from __future__ import annotations
 
+import contextlib
+import json
 import os
 from pathlib import Path
 from typing import Any
 
 from .signing import ssh_pubkey_fingerprint, verify_dsse
-from .spec import decode_statement, entry_id
-from .util import git_output, git_repo_identity
+from .spec import decode_statement, entry_id, git_commit_uri, subject_hash
+from .util import find_real_binary, git_output, git_repo_identity
 
 
 def find_pi_session_file(session_id: str) -> str | None:
@@ -24,27 +26,113 @@ def find_pi_session_file(session_id: str) -> str | None:
     return None
 
 
-def enrich_git_commit(real_git: str | None, sha: str) -> dict[str, str] | None:
-    """Read local git commit metadata for `sha` if available in the current repo."""
+def enrich_pi_session(session_id: str) -> dict[str, Any] | None:
+    """Read local pi session metadata (path, cwd, model, parentSession) from its JSONL log."""
+    path_str = find_pi_session_file(session_id)
+    if not path_str:
+        return None
+    info: dict[str, Any] = {"file": path_str}
+    with (
+        contextlib.suppress(OSError),
+        Path(path_str).open(encoding="utf-8", errors="replace") as fh,
+    ):
+        for idx, line in enumerate(fh):
+            if idx > 200:
+                break
+            with contextlib.suppress(json.JSONDecodeError):
+                obj = json.loads(line)
+                t = obj.get("type")
+                if t == "session":
+                    if obj.get("cwd"):
+                        info["cwd"] = obj["cwd"]
+                    if obj.get("timestamp"):
+                        info["started_at"] = obj["timestamp"]
+                    if obj.get("parentSession"):
+                        info["parent_session"] = obj["parentSession"]
+                elif t == "model_change" and obj.get("modelId"):
+                    provider = obj.get("provider") or ""
+                    model = obj["modelId"]
+                    info["model"] = f"{provider}/{model}" if provider else model
+    return info
+
+
+def enrich_signer_from_allowed_signers(pubkey_line: str) -> str | None:
+    """Look up a signing pubkey in git's configured allowed_signers file."""
+    parts = pubkey_line.strip().split()
+    if len(parts) < 2:
+        return None
+    target_key = f"{parts[0]} {parts[1]}"
+
+    real_git = find_real_binary("git", exclude_dir=os.environ.get("AGENT_LEDGER_SHIM_DIR"))
+    cfg_path = (
+        git_output(real_git, ["config", "--get", "gpg.ssh.allowedsignersfile"])
+        if real_git
+        else None
+    )
+    candidates = [cfg_path] if cfg_path else ["~/.ssh/allowed_signers"]
+
+    for raw_path in candidates:
+        p = Path(raw_path).expanduser()
+        if not p.is_file():
+            continue
+        with contextlib.suppress(OSError):
+            for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
+                stripped = line.strip()
+                if not stripped or stripped.startswith("#"):
+                    continue
+                cols = stripped.split()
+                if len(cols) >= 3 and f"{cols[1]} {cols[2]}" == target_key:
+                    return cols[0]
+    return None
+
+
+def enrich_git_commit(
+    real_git: str | None, sha: str, *, cwd: str | None = None
+) -> dict[str, str] | None:
+    """Read local git commit metadata for `sha` if available in `cwd` (or current repo)."""
     if not real_git:
         return None
-    subject = git_output(real_git, ["log", "-1", "--format=%s", sha])
+    subject = git_output(real_git, ["log", "-1", "--format=%s", sha], cwd=cwd)
     if subject is None:
         return None
-    author = git_output(real_git, ["log", "-1", "--format=%an <%ae>", sha]) or ""
-    repo = git_repo_identity(real_git)
-    return {"sha": sha, "repo": repo, "subject": subject, "author": author}
+    author = git_output(real_git, ["log", "-1", "--format=%an <%ae>", sha], cwd=cwd) or ""
+    date = git_output(real_git, ["log", "-1", "--format=%cI", sha], cwd=cwd) or ""
+    repo = git_repo_identity(real_git, cwd=cwd)
+    return {"sha": sha, "repo": repo, "subject": subject, "author": author, "date": date}
 
 
-def _signer_fp(envelope: dict[str, Any]) -> str:
+def reverse_match_git_commit(
+    target_hashes: set[str], *, search_dirs: list[str]
+) -> dict[str, str] | None:
+    """Scan recent commits in local git repos to match a blind `git:commit:<sha>` hash."""
+    real_git = find_real_binary("git", exclude_dir=os.environ.get("AGENT_LEDGER_SHIM_DIR"))
+    if not real_git or not target_hashes:
+        return None
+
+    seen_roots: set[str] = set()
+    for d in search_dirs:
+        if not d or not Path(d).is_dir():
+            continue
+        top = git_output(real_git, ["rev-parse", "--show-toplevel"], cwd=d)
+        if not top or top in seen_roots:
+            continue
+        seen_roots.add(top)
+        shas_raw = git_output(real_git, ["rev-list", "--max-count=500", "--all"], cwd=top)
+        for sha in (shas_raw or "").splitlines():
+            if subject_hash(git_commit_uri(sha)) in target_hashes:
+                return enrich_git_commit(real_git, sha, cwd=top)
+    return None
+
+
+def _signer_key_and_fp(envelope: dict[str, Any]) -> tuple[str | None, str]:
     for sig in envelope.get("signatures") or []:
         keyid = sig.get("keyid") if isinstance(sig, dict) else None
         if isinstance(keyid, str) and keyid.strip():
             try:
-                return ssh_pubkey_fingerprint(keyid)
+                return keyid, ssh_pubkey_fingerprint(keyid)
             except ValueError:
-                return keyid
-    return "unknown"
+                return keyid, keyid
+    return None, "unknown"
 
 
 def normalize_entry(
@@ -53,19 +141,43 @@ def normalize_entry(
     source: str,
     git_info: dict[str, str] | None = None,
     include_envelope: bool = False,
+    deep_enrich: bool = False,
 ) -> dict[str, Any]:
     """Uniform record shape for both local cache hits and remote ledger hits."""
     env = entry.get("envelope", entry)
     stmt = decode_statement(env)
     pred = stmt.get("predicate", {})
     subjects = stmt.get("subject") or []
+    all_hashes = {
+        str((s.get("digest") or {}).get("sha256", "")).lower()
+        for s in subjects
+        if isinstance(s, dict)
+    }
     primary_hash = (subjects[0].get("digest") or {}).get("sha256") if subjects else None
     session_id = str(pred.get("session") or (pred.get("actor") or {}).get("session") or "")
+    pubkey_line, signer_fp = _signer_key_and_fp(env)
 
     local: dict[str, Any] = {}
-    pi_log = find_pi_session_file(session_id)
-    if pi_log:
-        local["pi_session_file"] = pi_log
+    if pubkey_line:
+        identity = enrich_signer_from_allowed_signers(pubkey_line)
+        if identity:
+            local["signer_identity"] = identity
+
+    pi_meta = enrich_pi_session(session_id) if deep_enrich else None
+    if pi_meta:
+        local["pi"] = pi_meta
+        local["pi_session_file"] = pi_meta["file"]
+    else:
+        pi_log = find_pi_session_file(session_id)
+        if pi_log:
+            local["pi_session_file"] = pi_log
+
+    if git_info is None and deep_enrich:
+        search_dirs = [str(Path.cwd())]
+        if pi_meta and pi_meta.get("cwd"):
+            search_dirs.insert(0, str(pi_meta["cwd"]))
+        git_info = reverse_match_git_commit(all_hashes, search_dirs=search_dirs)
+
     if git_info:
         local["git"] = git_info
 
@@ -73,7 +185,7 @@ def normalize_entry(
         "id": entry.get("id") or entry_id(env),
         "source": source,
         "verified": verify_dsse(env),
-        "signer": _signer_fp(env),
+        "signer": signer_fp,
         "session": session_id,
         "subject": primary_hash,
         "ts": pred.get("ts"),
