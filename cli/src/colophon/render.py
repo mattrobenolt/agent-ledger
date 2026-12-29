@@ -44,7 +44,7 @@ def render_who(target: str, records: list[dict[str, Any]]) -> None:
             tbl.add_row("session", "[dim](sealed)[/dim]")
 
         tbl.add_row("signer", f"[dim]{r['signer']}[/dim]")
-        tbl.add_row("entry", f"[dim]{r['id'][:16]}…[/dim]")
+        tbl.add_row("entry", f"[dim]{r['id'][:12]}[/dim]")
         tbl.add_row("when", str(r.get("ts") or "-"))
 
         local = r.get("local") or {}

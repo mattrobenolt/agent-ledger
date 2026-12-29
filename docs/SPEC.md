@@ -10,15 +10,15 @@ See [THREAT_MODEL.md](THREAT_MODEL.md) for privacy, trust, and security boundari
 
 Every artifact is identified by a canonical subject URI scoped to its originating system. Immutable provider identifiers are preferred as primary subjects; human-readable locators may be attached as secondary aliases.
 
-| System | Canonical Subject URI | Notes |
-|---|---|---|
-| Git commit | `git:commit:<40-or-64-hex-sha>` | Immutable (SHA-1 or SHA-256 repos) |
-| Git patch-id | `git:patch:<40-hex-patch-id>` | Heuristic hint only (whitespace-insensitive) |
-| GitHub node | `github:node:<graphql-node-id>` | Preferred immutable GitHub ID |
-| GitHub issue / PR | `github:issue:<owner>/<repo>#<num>`, `github:pr:<owner>/<repo>#<num>` | Lowercase `owner/repo`; breaks on repo rename |
-| GitHub comment / review | `github:comment:<owner>/<repo>#<num>:<fragment>` | Secondary locator |
-| Linear UUID | `linear:uuid:<uuid>` | Preferred immutable Linear ID |
-| Arbitrary tool | `<system>:<type>:<opaque-id>` | Tool-defined canonical form |
+| System                  | Canonical Subject URI                                                 | Notes                                         |
+| ----------------------- | --------------------------------------------------------------------- | --------------------------------------------- |
+| Git commit              | `git:commit:<40-or-64-hex-sha>`                                       | Immutable (SHA-1 or SHA-256 repos)            |
+| Git patch-id            | `git:patch:<40-hex-patch-id>`                                         | Heuristic hint only (whitespace-insensitive)  |
+| GitHub node             | `github:node:<graphql-node-id>`                                       | Preferred immutable GitHub ID                 |
+| GitHub issue / PR       | `github:issue:<owner>/<repo>#<num>`, `github:pr:<owner>/<repo>#<num>` | Lowercase `owner/repo`; breaks on repo rename |
+| GitHub comment / review | `github:comment:<owner>/<repo>#<num>:<fragment>`                      | Secondary locator                             |
+| Linear UUID             | `linear:uuid:<uuid>`                                                  | Preferred immutable Linear ID                 |
+| Arbitrary tool          | `<system>:<type>:<opaque-id>`                                         | Tool-defined canonical form                   |
 
 Subject URIs are hashed before leaving the client:
 
@@ -43,9 +43,7 @@ digest.sha256 = lowercase_hex(HMAC-SHA256(namespace_key, UTF-8(subject_uri)))
   "predicate": {
     "ts": "2026-12-28T23:00:00Z",
     "session": "<optional opaque session GUID>",
-    "relations": [
-      { "type": "squashed_from", "digest": "<64-hex prior subject>" }
-    ],
+    "relations": [{ "type": "squashed_from", "digest": "<64-hex prior subject>" }],
     "sealed": "<optional age-armored ciphertext>",
     "ext": {}
   }
@@ -90,7 +88,7 @@ The in-toto Statement is serialized as canonical UTF-8 JSON (lexicographically s
 
 - `GET /api/v1/info` — Service version, namespace, and accepted signature algorithms.
 - `POST /api/v1/log/entries` — Submit a DSSE envelope (or `{ "entries": [...] }`, max 100). Server verifies the DSSE signature, archives raw JSON immutably in R2 (`v1/entries/<id>.json`), records witnessed `ingestedAt`, and indexes `subject[].digest.sha256` and optional `session` in Durable Object SQLite.
-- `GET /api/v1/log/entries/:id` — Fetch one immutable DSSE entry (`Cache-Control: public, max-age=31536000, immutable`).
+- `GET /api/v1/log/entries/:id` — Fetch one immutable DSSE entry by full 64-hex ID or unambiguous 12+ hex prefix (`409` if ambiguous; R2 fallback requires full 64-hex; `Cache-Control: public, max-age=31536000, immutable`).
 - `POST /api/v1/index/retrieve` — Exact-match direct lookup only (no server-side graph traversal, no `signer` listing, rejects empty `{}`):
   - `{ "hashes": ["..."] }` (up to 100 64-hex digests) → `{ "results": { "<hash>": [entry, ...] } }`
   - `{ "session": "<exact-or-prefix>", "limit"?: 50 }` → `{ "entries": [entry, ...] }`

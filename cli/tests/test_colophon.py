@@ -465,9 +465,10 @@ def test_multi_machine_dsse_sync_and_remote_lookup(harness: Harness) -> None:
         )
         assert len(remote_sess["entries"]) == 2
 
+        # Verify using a 12-char short entry ID prefix against the remote API.
         verify_out = json.loads(
             harness.run(
-                ["colo", "verify", who_lin[0]["id"], "--remote", remote_url, "--json"],
+                ["colo", "verify", who_lin[0]["id"][:12], "--remote", remote_url, "--json"],
                 agent=False,
                 extra={"COLOPHON_DB": str(machine_b_db)},
             ).stdout

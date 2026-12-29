@@ -126,12 +126,24 @@ class PublicLedgerStore:
                 )
         return True, eid
 
-    def get_entry(self, eid: str) -> dict[str, Any] | None:
-        row = self.conn.execute(
-            "SELECT id, envelope_json, ingested_at FROM entries WHERE id = ? LIMIT 1",
-            (eid,),
-        ).fetchone()
-        return _row_to_item(row) if row else None
+    def get_entry(self, eid: str) -> tuple[dict[str, Any] | None, str | None]:
+        if not (12 <= len(eid) <= 64 and all(c in "0123456789abcdef" for c in eid)):
+            return None, "invalid"
+        if len(eid) == 64:
+            rows = self.conn.execute(
+                "SELECT id, envelope_json, ingested_at FROM entries WHERE id = ? LIMIT 1",
+                (eid,),
+            ).fetchall()
+        else:
+            rows = self.conn.execute(
+                "SELECT id, envelope_json, ingested_at FROM entries WHERE id LIKE ? LIMIT 2",
+                (eid + "%",),
+            ).fetchall()
+        if len(rows) > 1:
+            return None, "ambiguous"
+        if not rows:
+            return None, "not_found"
+        return _row_to_item(rows[0]), None
 
     def lookup(self, h: str) -> list[dict[str, Any]]:
         """Direct matches only — no server-side relation traversal."""
@@ -182,7 +194,17 @@ def make_server(
 
             if path.startswith("/api/v1/log/entries/"):
                 eid = unquote(path.removeprefix("/api/v1/log/entries/")).lower()
-                item = store.get_entry(eid)
+                item, err = store.get_entry(eid)
+                if err == "invalid":
+                    self._send_json(
+                        {"error": "entry id must be 12..64 lowercase hex characters"}, 400
+                    )
+                    return
+                if err == "ambiguous":
+                    self._send_json(
+                        {"error": "ambiguous entry id prefix; provide more characters"}, 409
+                    )
+                    return
                 if not item:
                     self._send_json({"error": "not found"}, 404)
                     return

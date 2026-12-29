@@ -13,7 +13,7 @@ import {
   SUPPORTED_ALGORITHMS,
   validateAndVerifyDsse,
   type DsseEnvelope,
-} from "./dsse.ts";
+} from './dsse.ts';
 
 export interface Env {
   LEDGER: DurableObjectNamespace;
@@ -27,16 +27,14 @@ export interface LogEntry {
   ingestedAt: string;
 }
 
-const HEX64 = /^[0-9a-f]{64}$/;
+const HEX64 = /^[0-9a-f]{64}$/u;
 
 export class LedgerDO {
-  private readonly state: DurableObjectState;
   private readonly env: Env;
   private sql: SqlStorage;
   private initialized = false;
 
   constructor(state: DurableObjectState, env: Env) {
-    this.state = state;
     this.env = env;
     this.sql = state.storage.sql;
   }
@@ -45,11 +43,13 @@ export class LedgerDO {
     if (this.initialized) return;
 
     const cols = this.sql
-      .exec("PRAGMA table_info(entries)")
+      .exec('PRAGMA table_info(entries)')
       .toArray()
       .map((r) => String((r as { name: string }).name));
-    if (cols.length > 0 && !cols.includes("signer")) {
-      this.sql.exec("DROP TABLE IF EXISTS key_index; DROP TABLE IF EXISTS entries; DROP TABLE IF EXISTS key_cache;");
+    if (cols.length > 0 && !cols.includes('signer')) {
+      this.sql.exec(
+        'DROP TABLE IF EXISTS key_index; DROP TABLE IF EXISTS entries; DROP TABLE IF EXISTS key_cache;',
+      );
     }
 
     this.sql.exec(`
@@ -75,7 +75,9 @@ export class LedgerDO {
     this.initialized = true;
   }
 
-  private async ingestOne(envelope: DsseEnvelope): Promise<{ ok: boolean; id?: string; error?: string }> {
+  private async ingestOne(
+    envelope: DsseEnvelope,
+  ): Promise<{ ok: boolean; id?: string; error?: string }> {
     const check = await validateAndVerifyDsse(envelope);
     if (!check.ok) return { ok: false, error: check.error };
 
@@ -86,7 +88,7 @@ export class LedgerDO {
 
     if (this.env.ARCHIVE) {
       await this.env.ARCHIVE.put(`v1/entries/${id}.json`, envelopeJson, {
-        httpMetadata: { contentType: "application/json; charset=utf-8" },
+        httpMetadata: { contentType: 'application/json; charset=utf-8' },
       });
     }
 
@@ -97,14 +99,14 @@ export class LedgerDO {
       id,
       hashes[0],
       signer,
-      pred.session ?? "",
+      pred.session ?? '',
       pred.ts,
       envelopeJson,
       ingestedAt,
     );
 
     for (const h of new Set(hashes)) {
-      this.sql.exec("INSERT OR IGNORE INTO key_index (lookup_hash, entry_id) VALUES (?, ?)", h, id);
+      this.sql.exec('INSERT OR IGNORE INTO key_index (lookup_hash, entry_id) VALUES (?, ?)', h, id);
     }
 
     return { ok: true, id };
@@ -136,61 +138,74 @@ export class LedgerDO {
     const url = new URL(request.url);
     const path = url.pathname;
 
-    if (request.method === "POST" && path === "/api/v1/log/entries") {
+    if (request.method === 'POST' && path === '/api/v1/log/entries') {
       const body = (await request.json()) as { entries?: DsseEnvelope[] } | DsseEnvelope;
-      const list = "entries" in body && Array.isArray(body.entries) ? body.entries : [body as DsseEnvelope];
+      const list =
+        'entries' in body && Array.isArray(body.entries) ? body.entries : [body as DsseEnvelope];
       if (list.length > 100) {
-        return jsonResponse({ error: "max 100 entries per request" }, 400);
+        return jsonResponse({ error: 'max 100 entries per request' }, 400);
       }
       const accepted: string[] = [];
       const rejected: Array<{ error: string }> = [];
       for (const env of list) {
         const res = await this.ingestOne(env);
         if (res.ok && res.id) accepted.push(res.id);
-        else rejected.push({ error: res.error ?? "unknown error" });
+        else rejected.push({ error: res.error ?? 'unknown error' });
       }
       const status = accepted.length === 0 && rejected.length > 0 ? 400 : 200;
       return jsonResponse({ ok: rejected.length === 0, accepted, rejected }, status);
     }
 
-    if (request.method === "GET" && path === "/api/v1/info") {
+    if (request.method === 'GET' && path === '/api/v1/info') {
       return jsonResponse({
-        service: "colophon",
+        service: 'colophon',
         version: 1,
         namespace: SSHSIG_NAMESPACE,
         algorithms: SUPPORTED_ALGORITHMS,
       });
     }
 
-    if (request.method === "GET" && path.startsWith("/api/v1/log/entries/")) {
-      const id = decodeURIComponent(path.slice("/api/v1/log/entries/".length)).toLowerCase();
-      const rows = this.sql
-        .exec("SELECT id, envelope_json, ingested_at FROM entries WHERE id = ? LIMIT 1", id)
-        .toArray() as Array<{ id: string; envelope_json: string; ingested_at: string }>;
-      if (rows.length > 0) {
+    if (request.method === 'GET' && path.startsWith('/api/v1/log/entries/')) {
+      const id = decodeURIComponent(path.slice('/api/v1/log/entries/'.length)).toLowerCase();
+      if (!/^[0-9a-f]{12,64}$/.test(id)) {
+        return jsonResponse({ error: 'entry id must be 12..64 lowercase hex characters' }, 400);
+      }
+      const rows = (
+        id.length === 64
+          ? this.sql.exec(
+              'SELECT id, envelope_json, ingested_at FROM entries WHERE id = ? LIMIT 1',
+              id,
+            )
+          : this.sql.exec(
+              'SELECT id, envelope_json, ingested_at FROM entries WHERE id LIKE ? LIMIT 2',
+              id + '%',
+            )
+      ).toArray() as Array<{ id: string; envelope_json: string; ingested_at: string }>;
+      if (rows.length > 1) {
+        return jsonResponse({ error: 'ambiguous entry id prefix; provide more characters' }, 409);
+      }
+      if (rows.length === 1) {
         const r = rows[0];
         return jsonResponse(
           { id: r.id, envelope: JSON.parse(r.envelope_json), ingestedAt: r.ingested_at },
           200,
-          { "Cache-Control": "public, max-age=31536000, immutable" },
+          { 'Cache-Control': 'public, max-age=31536000, immutable' },
         );
       }
-      // Fallback to immutable R2 archive if evicted from DO SQLite
+      // Fallback to immutable R2 archive (full 64-hex IDs only)
       if (this.env.ARCHIVE && HEX64.test(id)) {
         const obj = await this.env.ARCHIVE.get(`v1/entries/${id}.json`);
         if (obj) {
           const envelope = (await obj.json()) as DsseEnvelope;
-          return jsonResponse(
-            { id, envelope, ingestedAt: obj.uploaded.toISOString() },
-            200,
-            { "Cache-Control": "public, max-age=31536000, immutable" },
-          );
+          return jsonResponse({ id, envelope, ingestedAt: obj.uploaded.toISOString() }, 200, {
+            'Cache-Control': 'public, max-age=31536000, immutable',
+          });
         }
       }
-      return jsonResponse({ error: "not found" }, 404);
+      return jsonResponse({ error: 'not found' }, 404);
     }
 
-    if (request.method === "POST" && path === "/api/v1/index/retrieve") {
+    if (request.method === 'POST' && path === '/api/v1/index/retrieve') {
       const body = (await request.json()) as {
         hashes?: string[];
         session?: string;
@@ -207,50 +222,65 @@ export class LedgerDO {
         return jsonResponse({ results });
       }
 
-      if (typeof body.session === "string" && body.session.trim().length > 0) {
+      if (typeof body.session === 'string' && body.session.trim().length > 0) {
         const sid = body.session.trim();
         const limit = Math.min(Number(body.limit || 50), 200);
         const rows = this.sql
           .exec(
-            "SELECT id, envelope_json, ingested_at FROM entries WHERE session_id = ? OR session_id LIKE ? OR session_id LIKE ? ORDER BY ts DESC LIMIT ?",
+            'SELECT id, envelope_json, ingested_at FROM entries WHERE session_id = ? OR session_id LIKE ? OR session_id LIKE ? ORDER BY ts DESC LIMIT ?',
             sid,
-            sid + "%",
-            "%" + sid,
+            sid + '%',
+            '%' + sid,
             limit,
           )
           .toArray() as Array<{ id: string; envelope_json: string; ingested_at: string }>;
 
         return jsonResponse({
-          entries: rows.map((r) => ({ id: r.id, envelope: JSON.parse(r.envelope_json), ingestedAt: r.ingested_at })),
+          entries: rows.map((r) => ({
+            id: r.id,
+            envelope: JSON.parse(r.envelope_json),
+            ingestedAt: r.ingested_at,
+          })),
         });
       }
 
-      return jsonResponse({ error: "must provide non-empty hashes[] or session" }, 400);
+      return jsonResponse({ error: 'must provide non-empty hashes[] or session' }, 400);
     }
 
-    if (request.method === "GET" && path === "/api/v1/log/recent") {
-      if (this.env.DEBUG_FEED !== "1") {
-        return jsonResponse({ error: "public feed disabled; use POST /api/v1/index/retrieve" }, 404);
+    if (request.method === 'GET' && path === '/api/v1/log/recent') {
+      if (this.env.DEBUG_FEED !== '1') {
+        return jsonResponse(
+          { error: 'public feed disabled; use POST /api/v1/index/retrieve' },
+          404,
+        );
       }
-      const limit = Math.min(Number(url.searchParams.get("limit") || 50), 200);
+      const limit = Math.min(Number(url.searchParams.get('limit') || 50), 200);
       const rows = this.sql
-        .exec("SELECT id, envelope_json, ingested_at FROM entries ORDER BY ts DESC LIMIT ?", limit)
+        .exec('SELECT id, envelope_json, ingested_at FROM entries ORDER BY ts DESC LIMIT ?', limit)
         .toArray() as Array<{ id: string; envelope_json: string; ingested_at: string }>;
       return jsonResponse({
-        entries: rows.map((r) => ({ id: r.id, envelope: JSON.parse(r.envelope_json), ingestedAt: r.ingested_at })),
+        entries: rows.map((r) => ({
+          id: r.id,
+          envelope: JSON.parse(r.envelope_json),
+          ingestedAt: r.ingested_at,
+        })),
       });
     }
 
-    return jsonResponse({ error: "not found" }, 404);
+    return jsonResponse({ error: 'not found' }, 404);
   }
 }
 
-function jsonResponse(data: unknown, status = 200, extraHeaders?: Record<string, string>): Response {
+function jsonResponse(
+  data: unknown,
+  status = 200,
+  extraHeaders?: Record<string, string>,
+): Response {
   return new Response(JSON.stringify(data, null, 2), {
     status,
     headers: {
-      "Content-Type": "application/json; charset=utf-8",
-      "Access-Control-Allow-Origin": "*",
+      'Content-Type': 'application/json; charset=utf-8',
+      'Access-Control-Allow-Origin': '*',
       ...extraHeaders,
     },
   });
