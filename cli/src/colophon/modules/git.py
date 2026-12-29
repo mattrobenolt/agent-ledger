@@ -18,7 +18,7 @@ from colophon.core.enrich import normalize_entry
 from colophon.core.record import record_attestation
 from colophon.core.spec import subject_hash
 from colophon.core.sync import default_remote_url, remote_lookup
-from colophon.core.util import debug, find_real_binary, pythonpath_export
+from colophon.core.util import debug, find_real_binary, pythonpath_export, runtime_path_export
 from colophon.render import console, render_git_blame, render_git_log, render_who
 
 _GITHUB_REMOTE_RE = re.compile(
@@ -360,6 +360,7 @@ def shim_main(argv: list[str] | None = None) -> int:
 
 def render_shim(*, bin_dir: Path, src_dir: Path | None, python_bin: str) -> str:
     pp = pythonpath_export(src_dir, indent="    ")
+    rt = runtime_path_export(indent="    ")
     return f"""#!/bin/sh
 # colophon git shim (write-only capture; read commands exec real git directly)
 set -e
@@ -416,7 +417,7 @@ case "$_sub" in
     export _COLOPHON_ACTIVE=1
     export COLOPHON_SHIM_DIR="$SHIM_DIR"
     export COLOPHON_REAL_GIT="$REAL_GIT"
-{pp}    exec "{python_bin}" -m colophon.git_shim "$@"
+{pp}{rt}    exec "{python_bin}" -m colophon.git_shim "$@"
     ;;
   *)
     exec "$REAL_GIT" "$@"

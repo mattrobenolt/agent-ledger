@@ -79,3 +79,18 @@ def pythonpath_export(src_dir: Path | None, *, indent: str = "") -> str:
     if not dirs:
         return ""
     return f'{indent}export PYTHONPATH="{":".join(dirs)}${{PYTHONPATH:+:$PYTHONPATH}}"\n'
+
+
+def runtime_path_export(*, indent: str = "") -> str:
+    """Append install-time bin dirs for age and ssh-keygen so Nix shims stay self-contained."""
+    dirs: list[str] = []
+    for tool in ("age", "age-keygen", "ssh-keygen"):
+        found = shutil.which(tool)
+        if not found:
+            continue
+        parent = str(Path(found).resolve().parent)
+        if parent not in dirs:
+            dirs.append(parent)
+    if not dirs:
+        return ""
+    return f'{indent}export PATH="${{PATH:+$PATH:}}{":".join(dirs)}"\n'

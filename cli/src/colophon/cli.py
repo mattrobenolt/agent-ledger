@@ -38,7 +38,7 @@ from .core.sync import (
     sync_pending,
     verify_entry_offline,
 )
-from .core.util import debug, pythonpath_export
+from .core.util import debug, pythonpath_export, runtime_path_export
 from .modules import ARTIFACT_MODULES, build_open_command, resolve_target
 from .modules.git import render_shim as render_git_shim
 from .modules.github import fetch_github_pubkeys
@@ -120,8 +120,9 @@ def _follow_same_signer_relations(
 
 def _render_cli_shim(*, src_dir: Path | None, python_bin: str) -> str:
     pp = pythonpath_export(src_dir)
+    rt = runtime_path_export()
     return f"""#!/bin/sh
-{pp}exec "{python_bin}" -m colophon.cli "$@"
+{pp}{rt}exec "{python_bin}" -m colophon.cli "$@"
 """
 
 
