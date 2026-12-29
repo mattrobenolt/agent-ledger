@@ -19,7 +19,13 @@ from .enrich import enrich_git_commit, enrich_github_ref, find_pi_session_file, 
 from .record import record_attestation
 from .server import make_server
 from .signing import read_pubkey_line, resolve_signing_key, ssh_pubkey_fingerprint
-from .spec import candidate_subject_hashes, git_commit_uri, git_patch_uri, subject_hash
+from .spec import (
+    candidate_subject_hashes,
+    decode_statement,
+    git_commit_uri,
+    git_patch_uri,
+    subject_hash,
+)
 from .sync import (
     default_remote_url,
     remote_get_entry,
@@ -125,6 +131,43 @@ def _cmd_who(args: argparse.Namespace) -> int:
     target: str = args.target
     remote = args.remote or default_remote_url()
     hashes, git_info, github_info = _resolve_target_hashes(target)
+
+    if args.raw:
+        raw_entries: list[dict[str, Any]] = []
+        seen_raw: set[str] = set()
+        with LedgerDB() as db:
+            if not args.remote_only:
+                for h in hashes:
+                    for entry in db.lookup_hash(h):
+                        if entry["id"] not in seen_raw:
+                            seen_raw.add(entry["id"])
+                            raw_entries.append(
+                                {
+                                    "id": entry["id"],
+                                    "envelope": entry["envelope"],
+                                    "statement": decode_statement(entry["envelope"]),
+                                }
+                            )
+            if not raw_entries and remote and hashes:
+                res_map = remote_lookup(remote, hashes)
+                for h in hashes:
+                    for entry in res_map.get(h, []):
+                        eid = str(entry.get("id", ""))
+                        if eid and eid in seen_raw:
+                            continue
+                        if eid:
+                            seen_raw.add(eid)
+                        env = entry["envelope"]
+                        raw_entries.append(
+                            {
+                                "id": eid,
+                                "ingestedAt": entry.get("ingestedAt"),
+                                "envelope": env,
+                                "statement": decode_statement(env),
+                            }
+                        )
+        print(json.dumps(raw_entries, indent=2))
+        return 0 if raw_entries else 1
 
     records: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
@@ -390,6 +433,21 @@ def _cmd_inspect(args: argparse.Namespace) -> int:
             if isinstance(env, dict):
                 with LedgerDB() as db:
                     db.put_entry(env, synced=True)
+
+    if args.raw:
+        env = entry.get("envelope", entry)
+        print(
+            json.dumps(
+                {
+                    "id": entry.get("id"),
+                    "ingestedAt": entry.get("ingestedAt"),
+                    "envelope": env,
+                    "statement": decode_statement(env),
+                },
+                indent=2,
+            )
+        )
+        return 0
 
     rec = normalize_entry(
         entry,
@@ -833,6 +891,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_who.add_argument(
         "--include-envelope", action="store_true", help="Include raw DSSE envelope in --json output"
     )
+    p_who.add_argument(
+        "--raw",
+        action="store_true",
+        help="Print raw DSSE envelope + decoded statement (no enrichment)",
+    )
     p_who.add_argument("--json", action="store_true")
     p_who.set_defaults(func=_cmd_who)
 
@@ -883,6 +946,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_ins.add_argument(
         "--include-envelope", action="store_true", help="Include raw DSSE envelope in --json output"
+    )
+    p_ins.add_argument(
+        "--raw",
+        action="store_true",
+        help="Print raw DSSE envelope + decoded statement (no enrichment)",
     )
     p_ins.add_argument("--json", action="store_true")
     p_ins.set_defaults(func=_cmd_inspect)
