@@ -4,39 +4,22 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import shutil
 import stat
-import subprocess
 import sys
 from pathlib import Path
 from typing import Any
 
 import click
 
-from .context import AgentContext, detect_context
-from .db import LedgerDB, default_db_path
-from .enrich import enrich_git_commit, enrich_github_ref, find_pi_session_file, normalize_entry
-from .record import record_attestation
-from .render import (
-    console,
-    render_doctor,
-    render_git_blame,
-    render_git_log,
-    render_inspect,
-    render_who,
-    short_session,
-)
-from .server import make_server
-from .signing import read_pubkey_line, resolve_signing_key, ssh_pubkey_fingerprint
-from .spec import (
-    candidate_subject_hashes,
-    decode_statement,
-    git_commit_uri,
-    git_patch_uri,
-    subject_hash,
-)
-from .sync import (
+from .core.context import AgentContext, detect_context
+from .core.db import LedgerDB, default_db_path
+from .core.enrich import normalize_entry
+from .core.record import record_attestation
+from .core.server import make_server
+from .core.signing import read_pubkey_line, resolve_signing_key, ssh_pubkey_fingerprint
+from .core.spec import decode_statement, subject_hash
+from .core.sync import (
     default_remote_url,
     remote_get_entry,
     remote_info,
@@ -45,37 +28,19 @@ from .sync import (
     sync_pending,
     verify_entry_offline,
 )
-from .util import debug, find_real_binary, git_output, git_patch_id
-
-_BLAME_LINE_RE = re.compile(r"^[0-9a-f]{40} ")
-_SHA40_RE = re.compile(r"^[0-9a-fA-F]{40}$")
-_EMPTY_SHA = "0" * 40
-
-
-def _resolve_target_hashes(
-    target: str,
-) -> tuple[list[str], dict[str, str] | None, dict[str, Any] | None]:
-    """Return (candidate 64-hex hashes, optional local git info, optional local gh info)."""
-    real_git = find_real_binary("git", exclude_dir=os.environ.get("COLOPHON_SHIM_DIR"))
-    if real_git and ":" not in target and "#" not in target and not target.startswith("http"):
-        resolved = git_output(real_git, ["rev-parse", "--verify", f"{target}^{{commit}}"])
-        if resolved:
-            hashes = [subject_hash(git_commit_uri(resolved))]
-            pid = git_patch_id(real_git, resolved)
-            if pid:
-                hashes.append(subject_hash(git_patch_uri(pid)))
-            return hashes, enrich_git_commit(real_git, resolved), None
-
-    if _SHA40_RE.match(target):
-        return [subject_hash(git_commit_uri(target))], enrich_git_commit(real_git, target), None
-
-    hashes = candidate_subject_hashes(target)
-    gh_info = enrich_github_ref(target)
-    if gh_info and gh_info.get("node_id"):
-        node_hash = subject_hash(f"github:node:{gh_info['node_id']}")
-        if node_hash not in hashes:
-            hashes.insert(0, node_hash)
-    return hashes, None, gh_info
+from .core.util import debug
+from .modules import ARTIFACT_MODULES, build_open_command, resolve_target
+from .modules.git import render_shim as render_git_shim
+from .modules.github import fetch_github_pubkeys
+from .modules.github import render_shim as render_gh_shim
+from .modules.pi import find_pi_session_file
+from .render import (
+    console,
+    render_doctor,
+    render_inspect,
+    render_who,
+    short_session,
+)
 
 
 def _follow_same_signer_relations(
@@ -143,211 +108,6 @@ def _follow_same_signer_relations(
             rec["related"] = related
 
 
-def _parse_blame_porcelain(stdout: str) -> list[tuple[str, int, str, str]]:
-    lines: list[tuple[str, int, str, str]] = []
-    commit_authors: dict[str, str] = {}
-    cur_sha = ""
-    cur_lineno = 0
-
-    for raw in stdout.splitlines():
-        if raw.startswith("\t"):
-            lines.append((cur_sha, cur_lineno, commit_authors.get(cur_sha, "?"), raw[1:]))
-        elif _BLAME_LINE_RE.match(raw):
-            parts = raw.split()
-            cur_sha = parts[0]
-            cur_lineno = int(parts[2])
-        elif raw.startswith("author "):
-            commit_authors[cur_sha] = raw.removeprefix("author ")
-    return lines
-
-
-def _resolve_commit_map(
-    real_git: str, shas: set[str], remote: str | None
-) -> dict[str, dict[str, Any] | None]:
-    cache: dict[str, dict[str, Any] | None] = {}
-    missing: dict[str, list[str]] = {}
-
-    with LedgerDB() as db:
-        for sha in shas:
-            if sha == _EMPTY_SHA:
-                cache[sha] = None
-                continue
-            hashes = [subject_hash(git_commit_uri(sha))]
-            pid = git_patch_id(real_git, sha)
-            if pid:
-                hashes.append(subject_hash(git_patch_uri(pid)))
-
-            found: dict[str, Any] | None = None
-            for h in hashes:
-                entries = db.lookup_hash(h)
-                if entries:
-                    found = normalize_entry(entries[0], source="cache")
-                    break
-            cache[sha] = found
-            if found is None:
-                missing[sha] = hashes
-
-        if remote and missing:
-            all_hashes = list({h for hs in missing.values() for h in hs})
-            try:
-                res_map = remote_lookup(remote, all_hashes)
-                for sha, hs in missing.items():
-                    for h in hs:
-                        entries = res_map.get(h, [])
-                        if entries:
-                            env = entries[0].get("envelope")
-                            if isinstance(env, dict):
-                                db.put_entry(env, synced=True)
-                            cache[sha] = normalize_entry(entries[0], source="remote")
-                            break
-            except Exception as exc:
-                debug(f"remote commit batch lookup failed: {exc}")
-
-    return cache
-
-
-def _pythonpath_line(src_dir: Path | None) -> str:
-    if src_dir is not None and src_dir.is_dir():
-        return f'    export PYTHONPATH="{src_dir}${{PYTHONPATH:+:$PYTHONPATH}}"\n'
-    return ""
-
-
-def _render_git_shim(*, bin_dir: Path, src_dir: Path | None, python_bin: str) -> str:
-    pp = _pythonpath_line(src_dir)
-    return f"""#!/bin/sh
-# colophon git shim (write-only capture; read commands exec real git directly)
-set -e
-SHIM_DIR="{bin_dir}"
-
-_new_path=""
-_old_ifs="$IFS"
-IFS=":"
-for _d in $PATH; do
-  if [ "$_d" != "$SHIM_DIR" ]; then
-    _new_path="${{_new_path:+${{_new_path}}:}}$_d"
-  fi
-done
-IFS="$_old_ifs"
-
-REAL_GIT=$(PATH="$_new_path" command -v git 2>/dev/null || true)
-if [ -z "$REAL_GIT" ]; then
-  echo "colo: real git not found on PATH" >&2
-  exit 127
-fi
-export PATH="$_new_path"
-
-if [ "${{_COLOPHON_ACTIVE:-}}" = "1" ] || ( [ -z "${{PI_SESSION_ID:-}}" ] \
-  && [ -z "${{COLOPHON_SESSION_ID:-}}" ] && [ -z "${{AGENT_SESSION_ID:-}}" ] \
-  && [ -z "${{CLAUDE_SESSION_ID:-}}" ] ); then
-  exec "$REAL_GIT" "$@"
-fi
-
-_sub=""
-_skip_next=0
-for _arg in "$@"; do
-  if [ "$_skip_next" = "1" ]; then
-    _skip_next=0
-    continue
-  fi
-  case "$_arg" in
-    -C|-c|--git-dir|--work-tree|--namespace|--super-prefix|--config-env|--exec-path)
-      _skip_next=1
-      ;;
-    --)
-      break
-      ;;
-    -*)
-      ;;
-    *)
-      _sub="$_arg"
-      break
-      ;;
-  esac
-done
-
-case "$_sub" in
-  commit|cherry-pick|merge|rebase|revert|am)
-    export _COLOPHON_ACTIVE=1
-    export COLOPHON_SHIM_DIR="$SHIM_DIR"
-    export COLOPHON_REAL_GIT="$REAL_GIT"
-{pp}    exec "{python_bin}" -m colophon.git_shim "$@"
-    ;;
-  *)
-    exec "$REAL_GIT" "$@"
-    ;;
-esac
-"""
-
-
-def _render_gh_shim(*, bin_dir: Path, src_dir: Path | None, python_bin: str) -> str:
-    pp = _pythonpath_line(src_dir)
-    return f"""#!/bin/sh
-# colophon gh shim (write-only capture; read commands exec real gh directly)
-set -e
-SHIM_DIR="{bin_dir}"
-
-_new_path=""
-_old_ifs="$IFS"
-IFS=":"
-for _d in $PATH; do
-  if [ "$_d" != "$SHIM_DIR" ]; then
-    _new_path="${{_new_path:+${{_new_path}}:}}$_d"
-  fi
-done
-IFS="$_old_ifs"
-
-REAL_GH=$(PATH="$_new_path" command -v gh 2>/dev/null || true)
-if [ -z "$REAL_GH" ]; then
-  echo "colo: real gh not found on PATH" >&2
-  exit 127
-fi
-export PATH="$_new_path"
-
-if [ "${{_COLOPHON_ACTIVE:-}}" = "1" ] || ( [ -z "${{PI_SESSION_ID:-}}" ] \
-  && [ -z "${{COLOPHON_SESSION_ID:-}}" ] && [ -z "${{AGENT_SESSION_ID:-}}" ] \
-  && [ -z "${{CLAUDE_SESSION_ID:-}}" ] ); then
-  exec "$REAL_GH" "$@"
-fi
-
-_w1=""
-_w2=""
-_skip_next=0
-for _arg in "$@"; do
-  if [ "$_skip_next" = "1" ]; then
-    _skip_next=0
-    continue
-  fi
-  case "$_arg" in
-    -R|--repo)
-      _skip_next=1
-      ;;
-    -*)
-      ;;
-    *)
-      if [ -z "$_w1" ]; then
-        _w1="$_arg"
-      elif [ -z "$_w2" ]; then
-        _w2="$_arg"
-        break
-      fi
-      ;;
-  esac
-done
-
-case "${{_w1}}:${{_w2}}" in
-  issue:create|issue:comment|pr:create|pr:comment|pr:review|pr:merge)
-    export _COLOPHON_ACTIVE=1
-    export COLOPHON_SHIM_DIR="$SHIM_DIR"
-    export COLOPHON_REAL_GH="$REAL_GH"
-{pp}    exec "{python_bin}" -m colophon.gh_shim "$@"
-    ;;
-  *)
-    exec "$REAL_GH" "$@"
-    ;;
-esac
-"""
-
-
 def _render_cli_shim(*, src_dir: Path | None, python_bin: str) -> str:
     pp = (
         f'export PYTHONPATH="{src_dir}${{PYTHONPATH:+:$PYTHONPATH}}"\n'
@@ -389,7 +149,7 @@ def who(
     """Look up provenance for a commit, GitHub URL, owner/repo#num, URI, or digest."""
     remote_url = remote or default_remote_url()
     skip_cache = remote_only or public_only
-    hashes, git_info, github_info = _resolve_target_hashes(target)
+    hashes, artifacts = resolve_target(target)
 
     if raw:
         raw_entries: list[dict[str, Any]] = []
@@ -441,8 +201,7 @@ def who(
                             normalize_entry(
                                 entry,
                                 source="cache",
-                                git_info=git_info,
-                                github_info=github_info,
+                                artifacts=artifacts,
                                 include_envelope=include_envelope,
                                 public_only=public_only,
                             )
@@ -469,8 +228,7 @@ def who(
                         normalize_entry(
                             entry,
                             source="remote",
-                            git_info=git_info,
-                            github_info=github_info,
+                            artifacts=artifacts,
                             include_envelope=include_envelope,
                             public_only=public_only,
                         )
@@ -794,7 +552,19 @@ def verify(entry_ref: str, remote: str | None, github_user: str | None, as_json:
             raise click.ClickException("Pass --remote URL or a local DSSE JSON file path.")
         entry = remote_get_entry(remote_url, entry_ref)
 
-    result = verify_entry_offline(entry, github_user=github_user)
+    github_pubkeys = fetch_github_pubkeys(github_user) if github_user else None
+    core_result = verify_entry_offline(entry, identity=github_user, identity_pubkeys=github_pubkeys)
+    result = {
+        "ok": core_result["ok"],
+        "id": core_result["id"],
+        "id_ok": core_result["id_ok"],
+        "sig_ok": core_result["sig_ok"],
+        "signer": core_result["signer"],
+        "session": core_result["session"],
+        "github_user": github_user,
+        "github_key_match": core_result["identity_key_match"],
+        "ts": core_result["ts"],
+    }
     if as_json:
         click.echo(json.dumps(result, indent=2))
     else:
@@ -959,8 +729,8 @@ def install(bin_dir: str) -> None:
     python_bin = sys.executable
 
     shims = [
-        ("git", _render_git_shim(bin_dir=target, src_dir=src_dir, python_bin=python_bin)),
-        ("gh", _render_gh_shim(bin_dir=target, src_dir=src_dir, python_bin=python_bin)),
+        ("git", render_git_shim(bin_dir=target, src_dir=src_dir, python_bin=python_bin)),
+        ("gh", render_gh_shim(bin_dir=target, src_dir=src_dir, python_bin=python_bin)),
         ("colo", _render_cli_shim(src_dir=src_dir, python_bin=python_bin)),
     ]
     for name, content in shims:
@@ -989,16 +759,6 @@ def uninstall(bin_dir: str) -> None:
         click.echo(f"no colophon shims found in {target}")
 
 
-def _build_resume_command(agent: str | None, session_id: str) -> list[str] | None:
-    if agent in (None, "pi"):
-        return ["pi", "--session", session_id]
-    if agent == "claude":
-        return ["claude", "--resume", session_id]
-    if agent == "codex":
-        return ["codex", "resume", session_id]
-    return None
-
-
 @main.command("open")
 @click.argument("target")
 @click.option("--remote", default=None, help="Remote Colophon URL.")
@@ -1014,7 +774,7 @@ def open_session(
 ) -> None:
     """Resume the agent session that created a commit, PR, issue, or entry."""
     remote_url = remote or default_remote_url()
-    hashes, git_info, github_info = _resolve_target_hashes(target)
+    hashes, artifacts = resolve_target(target)
 
     entry: dict[str, Any] | None = None
     source = "cache"
@@ -1043,8 +803,7 @@ def open_session(
     rec = normalize_entry(
         entry,
         source=source,
-        git_info=git_info,
-        github_info=github_info,
+        artifacts=artifacts,
         deep_enrich=True,
     )
     session_id = rec.get("session")
@@ -1060,7 +819,7 @@ def open_session(
     raw_ext = rec.get("ext")
     ext: dict[str, Any] = raw_ext if isinstance(raw_ext, dict) else {}
     agent = str(unsealed.get("agent") or ext.get("agent") or "pi")
-    cmd = _build_resume_command(agent, str(session_id))
+    cmd = build_open_command(agent, str(session_id))
     if not cmd:
         raise click.ClickException(f"Unsupported agent harness for open: {agent}")
 
@@ -1095,139 +854,9 @@ def open_session(
     os.execv(binary, [binary, *cmd[1:]])
 
 
-@main.group("git")
-def git_group() -> None:
-    """Git views enriched with Colophon provenance."""
-
-
-@git_group.command("blame")
-@click.argument("file")
-@click.option("-L", "line_range", default=None, help="Line range (same as git blame -L).")
-@click.option("--revision", default=None, help="Blame at a specific revision.")
-@click.option("--remote", default=None, help="Remote Colophon URL.")
-@click.option("--json", "as_json", is_flag=True)
-def git_blame(
-    file: str,
-    line_range: str | None,
-    revision: str | None,
-    remote: str | None,
-    as_json: bool,
-) -> None:
-    """Run git blame annotated with agent session provenance."""
-    real_git = find_real_binary("git", exclude_dir=os.environ.get("COLOPHON_SHIM_DIR"))
-    if not real_git:
-        raise click.ClickException("git not found on PATH")
-
-    cmd = [real_git, "blame", "--porcelain"]
-    if line_range:
-        cmd.extend(["-L", line_range])
-    if revision:
-        cmd.append(revision)
-    cmd.extend(["--", file])
-
-    res = subprocess.run(cmd, capture_output=True, text=True)
-    if res.returncode != 0:
-        sys.stderr.write(res.stderr)
-        raise SystemExit(res.returncode)
-
-    lines = _parse_blame_porcelain(res.stdout)
-    remote_url = remote or default_remote_url()
-    cache = _resolve_commit_map(real_git, {s for s, _, _, _ in lines}, remote_url)
-
-    if as_json:
-        payload = [
-            {
-                "line": lineno,
-                "sha": sha,
-                "git_author": author,
-                "agent": cache[sha],
-                "text": text,
-            }
-            for sha, lineno, author, text in lines
-        ]
-        click.echo(json.dumps(payload, indent=2))
-        return
-
-    render_git_blame(lines, cache, _EMPTY_SHA)
-
-
-@git_group.command("log")
-@click.argument("git_args", nargs=-1)
-@click.option("-n", "--limit", default=20, type=int, show_default=True)
-@click.option("--remote", default=None, help="Remote Colophon URL.")
-@click.option("--json", "as_json", is_flag=True)
-def git_log(git_args: tuple[str, ...], limit: int, remote: str | None, as_json: bool) -> None:
-    """Run git log annotated with agent session provenance (accepts rev ranges and paths)."""
-    real_git = find_real_binary("git", exclude_dir=os.environ.get("COLOPHON_SHIM_DIR"))
-    if not real_git:
-        raise click.ClickException("git not found on PATH")
-
-    res = subprocess.run(
-        [real_git, "log", f"-n{limit}", "--format=%H\t%an\t%ad\t%s", "--date=short", *git_args],
-        capture_output=True,
-        text=True,
-    )
-    if res.returncode != 0:
-        sys.stderr.write(res.stderr)
-        raise SystemExit(res.returncode)
-
-    commits: list[tuple[str, str, str, str]] = []
-    for raw in res.stdout.splitlines():
-        parts = raw.split("\t", 3)
-        if len(parts) == 4:
-            commits.append((parts[0], parts[1], parts[2], parts[3]))
-
-    remote_url = remote or default_remote_url()
-    cache = _resolve_commit_map(real_git, {c[0] for c in commits}, remote_url)
-
-    if as_json:
-        payload = [
-            {
-                "sha": sha,
-                "author": author,
-                "date": date,
-                "subject": subj,
-                "agent": cache[sha],
-            }
-            for sha, author, date, subj in commits
-        ]
-        click.echo(json.dumps(payload, indent=2))
-        return
-
-    render_git_log(commits, cache)
-
-
-@git_group.command("show")
-@click.argument("rev", default="HEAD")
-@click.option("--remote", default=None, help="Remote Colophon URL.")
-@click.option("--json", "as_json", is_flag=True)
-def git_show(rev: str, remote: str | None, as_json: bool) -> None:
-    """Show a commit's metadata, diffstat, and verified Colophon provenance."""
-    real_git = find_real_binary("git", exclude_dir=os.environ.get("COLOPHON_SHIM_DIR"))
-    if not real_git:
-        raise click.ClickException("git not found on PATH")
-
-    sha = git_output(real_git, ["rev-parse", "--verify", f"{rev}^{{commit}}"])
-    if not sha:
-        raise click.ClickException(f"Unknown git revision: {rev}")
-
-    git_meta = enrich_git_commit(real_git, sha)
-    stat_out = git_output(real_git, ["show", "--stat", "--format=", sha]) or ""
-    remote_url = remote or default_remote_url()
-    rec = _resolve_commit_map(real_git, {sha}, remote_url).get(sha)
-
-    if as_json:
-        click.echo(json.dumps({"git": git_meta, "stat": stat_out, "provenance": rec}, indent=2))
-        return
-
-    if rec:
-        render_who(sha[:10], [rec])
-    elif git_meta:
-        console.print(
-            f"[yellow]{sha[:10]}[/yellow]  {git_meta['subject']}  [dim](unattested)[/dim]"
-        )
-    if stat_out:
-        console.print(stat_out, style="dim")
+for _artifact_module in ARTIFACT_MODULES:
+    if _artifact_module.cli_group is not None:
+        main.add_command(_artifact_module.cli_group)
 
 
 if __name__ == "__main__":

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import os
 import shutil
@@ -18,6 +19,7 @@ from .spec import (
     decode_statement,
     dsse_pae,
 )
+from .util import find_real_binary
 
 
 def _ssh_keygen() -> str:
@@ -31,6 +33,22 @@ def _git_config(key: str) -> str | None:
     try:
         res = subprocess.run(
             [git, "config", "--get", key], capture_output=True, text=True, timeout=3
+        )
+    except OSError, subprocess.SubprocessError:
+        return None
+    return res.stdout.strip() if res.returncode == 0 and res.stdout.strip() else None
+
+
+def _allowed_signers_config() -> str | None:
+    real_git = find_real_binary("git", exclude_dir=os.environ.get("COLOPHON_SHIM_DIR"))
+    if not real_git:
+        return None
+    try:
+        res = subprocess.run(
+            [real_git, "config", "--get", "gpg.ssh.allowedsignersfile"],
+            capture_output=True,
+            text=True,
+            timeout=5,
         )
     except OSError, subprocess.SubprocessError:
         return None
@@ -99,6 +117,31 @@ def resolve_principal(pubkey_line: str | None = None) -> str:
     if pubkey_line:
         return f"ssh:{ssh_pubkey_fingerprint(pubkey_line)}"
     return "ssh:unknown"
+
+
+def enrich_signer_from_allowed_signers(pubkey_line: str) -> str | None:
+    """Look up a signing pubkey in git's configured allowed_signers file."""
+    parts = pubkey_line.strip().split()
+    if len(parts) < 2:
+        return None
+    target_key = f"{parts[0]} {parts[1]}"
+
+    cfg_path = _allowed_signers_config()
+    candidates = [cfg_path] if cfg_path else ["~/.ssh/allowed_signers"]
+
+    for raw_path in candidates:
+        p = Path(raw_path).expanduser()
+        if not p.is_file():
+            continue
+        with contextlib.suppress(OSError):
+            for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
+                stripped = line.strip()
+                if not stripped or stripped.startswith("#"):
+                    continue
+                cols = stripped.split()
+                if len(cols) >= 3 and f"{cols[1]} {cols[2]}" == target_key:
+                    return cols[0]
+    return None
 
 
 def sign_statement(

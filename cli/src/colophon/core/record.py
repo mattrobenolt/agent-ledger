@@ -23,6 +23,15 @@ def _extra_recipients() -> list[str]:
     return [line.strip() for line in raw.splitlines() if line.strip()]
 
 
+def _runtime_metadata(ctx: AgentContext) -> dict[str, Any]:
+    from colophon.modules import RUNTIME_MODULES  # noqa: PLC0415
+
+    metadata: dict[str, Any] = {}
+    for module in RUNTIME_MODULES:
+        metadata.update(module.metadata(ctx))
+    return metadata
+
+
 def record_attestation(
     ctx: AgentContext,
     *,
@@ -59,8 +68,7 @@ def record_attestation(
             secret_meta["name"] = ctx.agent_name
         if ctx.model:
             secret_meta["model"] = ctx.model
-        if ctx.rex_block:
-            secret_meta["rex_block"] = ctx.rex_block
+        secret_meta.update(_runtime_metadata(ctx))
         sealed_blob = seal_json(secret_meta, recipients=rcpts)
         public_session = None
 

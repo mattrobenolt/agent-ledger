@@ -17,11 +17,11 @@ from pathlib import Path
 
 import pytest
 
-from colophon.enrich import normalize_entry
-from colophon.seal import seal_json
-from colophon.server import make_server
-from colophon.signing import read_pubkey_line, sign_statement, ssh_pubkey_fingerprint
-from colophon.spec import build_statement, subject_hash
+from colophon.core.enrich import normalize_entry
+from colophon.core.seal import seal_json
+from colophon.core.server import make_server
+from colophon.core.signing import read_pubkey_line, sign_statement, ssh_pubkey_fingerprint
+from colophon.core.spec import build_statement, subject_hash
 
 SESSION_ID = "01a2bed0-17d6-73af-a989-4ce2a8ed5504"
 

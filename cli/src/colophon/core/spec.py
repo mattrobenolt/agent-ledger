@@ -10,15 +10,12 @@ import os
 import re
 from typing import Any
 
-from .util import parse_github_url
-
 IN_TOTO_STATEMENT_TYPE = "https://in-toto.io/Statement/v1"
 IN_TOTO_PAYLOAD_TYPE = "application/vnd.in-toto+json"
 PREDICATE_TYPE_V1 = "https://github.com/mattrobenolt/colophon/provenance/v1"
 SSHSIG_NAMESPACE = "colophon"
 
 _HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
-_REPO_REF_RE = re.compile(r"^(?P<repo>[^:/\s]+/[^#\s]+)#(?P<num>\d+)(?::(?P<frag>[^\s]+))?$")
 
 
 def subject_hash(subject_uri: str) -> str:
@@ -65,59 +62,6 @@ def decode_statement(dsse_envelope: dict[str, Any]) -> dict[str, Any]:
     """Decode and parse the in-toto Statement from a DSSE envelope."""
     raw = base64.b64decode(dsse_envelope["payload"])
     return json.loads(raw.decode("utf-8"))
-
-
-def git_commit_uri(sha: str) -> str:
-    return f"git:commit:{sha.lower()}"
-
-
-def git_patch_uri(patch_id: str) -> str:
-    return f"git:patch:{patch_id.lower()}"
-
-
-def github_subject_uri(kind: str, repo: str, external_id: str) -> str:
-    repo_norm = repo.strip().lower()
-    ext = external_id.strip()
-    if ":" in ext:
-        num, frag = ext.split(":", 1)
-        num = num.lstrip("#")
-        return f"github:{kind}:{repo_norm}#{num}:{frag}"
-    num = ext.lstrip("#")
-    return f"github:{kind}:{repo_norm}#{num}"
-
-
-def candidate_subject_hashes(target: str) -> list[str]:
-    t = target.strip()
-    if is_hash64(t.lower()):
-        return [t.lower()]
-
-    gh = parse_github_url(t)
-    if gh:
-        uri = github_subject_uri(gh["kind"], gh["repo"], gh["external_id"])
-        return [subject_hash(uri)]
-
-    m = _REPO_REF_RE.match(t)
-    if m:
-        repo = m.group("repo").lower()
-        num = m.group("num")
-        frag = m.group("frag")
-        if frag:
-            return [
-                subject_hash(f"github:comment:{repo}#{num}:{frag}"),
-                subject_hash(f"github:review:{repo}#{num}:{frag}"),
-            ]
-        return [
-            subject_hash(f"github:pr:{repo}#{num}"),
-            subject_hash(f"github:issue:{repo}#{num}"),
-        ]
-
-    if ":" in t and not t.startswith("http"):
-        return [subject_hash(t)]
-
-    if re.match(r"^[0-9a-fA-F]{40}$", t):
-        return [subject_hash(git_commit_uri(t))]
-
-    return [subject_hash(t)]
 
 
 def build_statement(

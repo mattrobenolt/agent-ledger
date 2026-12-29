@@ -49,37 +49,6 @@ def _http_json(
         raise RuntimeError(f"HTTP {exc.code} from {url}: {detail}") from exc
 
 
-def fetch_github_pubkeys(username: str) -> set[str]:
-    """Client-side helper to bind an opaque SSH signer key to a GitHub username."""
-    keys: set[str] = set()
-    headers = {"User-Agent": "colophon/0.1"}
-
-    req1 = urllib.request.Request(f"https://github.com/{username}.keys", headers=headers)
-    with (
-        contextlib.suppress(OSError, urllib.error.URLError),
-        urllib.request.urlopen(req1, timeout=10.0) as resp,
-    ):
-        for line in resp.read().decode("utf-8", errors="replace").splitlines():
-            parts = line.strip().split()
-            if len(parts) >= 2:
-                keys.add(f"{parts[0]} {parts[1]}")
-
-    req2 = urllib.request.Request(
-        f"https://api.github.com/users/{username}/ssh_signing_keys",
-        headers={**headers, "Accept": "application/vnd.github+json"},
-    )
-    with (
-        contextlib.suppress(OSError, urllib.error.URLError, ValueError),
-        urllib.request.urlopen(req2, timeout=10.0) as resp,
-    ):
-        for item in json.loads(resp.read().decode("utf-8")):
-            raw = str(item.get("key") or "").strip().split()
-            if len(raw) >= 2:
-                keys.add(f"{raw[0]} {raw[1]}")
-
-    return keys
-
-
 def sync_pending(db: LedgerDB, *, remote_url: str, limit: int = 100) -> dict[str, int]:
     """Flush already-signed DSSE envelopes from the local outbox to the remote ledger."""
     pending = db.pending_sync(limit=limit)
@@ -129,9 +98,12 @@ def remote_info(remote_url: str) -> dict[str, Any]:
 
 
 def verify_entry_offline(
-    entry: dict[str, Any], *, github_user: str | None = None
+    entry: dict[str, Any],
+    *,
+    identity: str | None = None,
+    identity_pubkeys: set[str] | None = None,
 ) -> dict[str, Any]:
-    """Verify entry ID, DSSE SSH signature, and optional client-side GitHub key ownership."""
+    """Verify entry ID, DSSE SSH signature, and optional identity key ownership."""
     env = entry.get("envelope", entry)
     expected_id = entry_id(env)
     id_ok = entry.get("id") in (None, expected_id)
@@ -144,12 +116,12 @@ def verify_entry_offline(
     keyids = [str(s.get("keyid") or "") for s in sigs if isinstance(s, dict) and s.get("keyid")]
     signer_fp = ssh_pubkey_fingerprint(keyids[0]) if keyids else "unknown"
 
-    github_ok: bool | None = None
-    if github_user:
-        allowed = fetch_github_pubkeys(github_user)
-        github_ok = any(k in allowed for k in keyids)
+    identity_ok: bool | None = None
+    if identity:
+        allowed = identity_pubkeys or set()
+        identity_ok = any(k in allowed for k in keyids)
 
-    ok = bool(id_ok and sig_ok and (github_ok is not False))
+    ok = bool(id_ok and sig_ok and (identity_ok is not False))
     return {
         "ok": ok,
         "id": expected_id,
@@ -157,8 +129,8 @@ def verify_entry_offline(
         "sig_ok": sig_ok,
         "signer": signer_fp,
         "session": session_id,
-        "github_user": github_user,
-        "github_key_match": github_ok,
+        "identity": identity,
+        "identity_key_match": identity_ok,
         "ts": pred.get("ts"),
     }
 
