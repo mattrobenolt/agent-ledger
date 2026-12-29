@@ -66,33 +66,83 @@ A subject is any canonical URI:
 
 Tools can speak the single-endpoint DSSE API natively (`POST /api/v1/log/entries`), or adopt Colophon with zero agent cooperation through thin `PATH` shims (`git`, `gh`) that activate only when an agent session environment variable is set. Human shells pass straight through untouched.
 
-## Working POC
+## Getting started
 
-The service runs live at [https://colophon.m-a8f.workers.dev](https://colophon.m-a8f.workers.dev) on Cloudflare Workers (Durable Object SQLite index + immutable R2 archive) and is dogfooded on this repository.
+Requires [`uv`](https://docs.astral.sh/uv/) (Python 3.15) and an SSH signing key (`ssh-ed25519`, `ecdsa-sha2-nistp384`, `ecdsa-sha2-nistp521`, or RSA >= 3072-bit) configured in `git config user.signingkey` or `~/.ssh/`.
+
+Try it immediately without installing:
 
 ```sh
-# Raw record held by the public server (no repo, title, or username):
-uv run colo who https://github.com/mattrobenolt/colophon/pull/1 --remote-only --raw
-
-# Enriched locally with gh CLI, GitHub SSH key verification, and local pi session:
-uv run colo who https://github.com/mattrobenolt/colophon/pull/1 --remote-only
-# https://github.com/mattrobenolt/colophon/pull/1  [remote, verified]
-#   session: 01a2bf3f-f5c0-7641-ac7d-ec921a290520
-#   signer:  SHA256:y5h8gnhTKT/qY8VCQ2JXwpxYb7eDbZ8S2XD1nHxjmpU
-#   pi log:  ~/.pi/agent/sessions/..._01a2bf3f-f5c0-7641-ac7d-ec921a290520.jsonl
-#   github:  mattrobenolt/colophon#1 [MERGED] @mattrobenolt (key verified)
-
-# Survives GitHub squash merges via client-side same-signer relations[]:
-uv run colo who 17da8f2ad7 --remote-only
-#   git:     mattrobenolt/colophon 17da8f2ad7 feat: add GitHub enrichment (#1)
-#   via squashed_from: entry=abe6ca32b7 session=01a2bf3f
-
-# Line-level agent blame in one batched lookup:
-uv run colo blame src/colophon/cli.py -L 1,20
-
-# Seal session metadata with age so only your key can decrypt it:
-uv run colo attest linear:uuid:9f3c... --seal
+# Check live provenance on this repository
+uvx --from git+https://github.com/mattrobenolt/colophon colo who mattrobenolt/colophon#3 --public
+uvx --from git+https://github.com/mattrobenolt/colophon colo who https://github.com/mattrobenolt/colophon/commit/ecd3d5d --public
 ```
+
+Install `colo` globally via `uv`:
+
+```sh
+uv tool install git+https://github.com/mattrobenolt/colophon
+colo doctor
+```
+
+### Automatic capture via shims
+
+Install write-only `git` and `gh` shims into a directory on your agent's `PATH` (for example `~/.local/share/colophon/shims` or `~/.pi/agent/bin`):
+
+```sh
+colo install --bin-dir ~/.local/share/colophon/shims
+export PATH="$HOME/.local/share/colophon/shims:$PATH"
+```
+
+Human shells have no agent session variable set, so the shims `exec` the real `git` and `gh` binaries directly in ~2 ms. Inside an agent session (`COLOPHON_SESSION_ID`, `PI_SESSION_ID`, `CLAUDE_SESSION_ID`, or `AGENT_SESSION_ID`), write commands (`git commit`, `rebase`, `cherry-pick`, `gh pr create`, `gh issue create`, `gh pr merge`) are automatically `age`-sealed, DSSE-signed, cached locally, and synced in the background.
+
+Remove the shims cleanly at any time:
+
+```sh
+colo uninstall --bin-dir ~/.local/share/colophon/shims
+```
+
+### Everyday commands
+
+Every command supports `--json` for agent and script consumption.
+
+```sh
+# Look up provenance for a commit, PR, issue, comment, or opaque URI
+colo who HEAD
+colo who mattrobenolt/colophon#3
+colo who mattrobenolt/colophon#3 --public   # see only what an external viewer sees
+colo who mattrobenolt/colophon#3 --raw      # raw DSSE envelope + decoded statement
+
+# Enriched git views (leaves real git log/blame untouched)
+colo git log -n 15
+colo git blame src/colophon/cli.py -L 1,25
+colo git show HEAD
+
+# Inspect a raw entry ID or list everything a session touched
+colo inspect <entry-id>
+colo session <session-id-prefix-or-suffix>
+colo verify <entry-id> --github-user mattrobenolt
+
+# Record any custom or non-git artifact
+colo attest linear:uuid:9f3c...
+```
+
+### Configuration
+
+All settings are optional environment variables:
+
+- `COLOPHON_PUBLIC_META=1`: opt into publishing `agent` and `model` in `predicate.ext` while keeping `session` `age`-sealed.
+- `COLOPHON_SEAL=0`: publish `session` in plaintext instead of `age`-sealing (enables remote `colo session <id>` lookup across machines).
+- `COLOPHON_REMOTE=<url|off>`: point at a self-hosted Worker or disable remote sync (`off`).
+- `COLOPHON_SIGNING_KEY=<path>`: override `git config user.signingkey`.
+- `COLOPHON_NAMESPACE_KEY=<secret>`: key subject hashes with `HMAC-SHA256` for private namespaces.
+
+### Integrations
+
+- **GitHub browser extension** (`extensions/browser/`): load unpacked in Chrome (`chrome://extensions`) or Firefox (`about:debugging`) to show verified agent badges on PRs, issues, comments, and commits.
+- **pi extension** (`.pi/extensions/colophon.ts`): exports `COLOPHON_SESSION_ID`, injects shims, and passively annotates `gh`/`git` read tool results with `[colophon]` provenance and local `.jsonl` transcript links.
+- **Claude Code plugin** (`extensions/claude/`): `SessionStart` + `PostToolUse` hooks and `SKILL.md`.
+- **Codex wrapper** (`extensions/codex/`): `codex-colo` launcher and `AGENTS.md` snippet.
 
 ## Protocol and security
 

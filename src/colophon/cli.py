@@ -206,7 +206,14 @@ def _resolve_commit_map(
     return cache
 
 
-def _render_git_shim(*, bin_dir: Path, src_dir: Path, python_bin: str) -> str:
+def _pythonpath_line(src_dir: Path | None) -> str:
+    if src_dir is not None and src_dir.is_dir():
+        return f'    export PYTHONPATH="{src_dir}${{PYTHONPATH:+:$PYTHONPATH}}"\n'
+    return ""
+
+
+def _render_git_shim(*, bin_dir: Path, src_dir: Path | None, python_bin: str) -> str:
+    pp = _pythonpath_line(src_dir)
     return f"""#!/bin/sh
 # colophon git shim (write-only capture; read commands exec real git directly)
 set -e
@@ -263,8 +270,7 @@ case "$_sub" in
     export _COLOPHON_ACTIVE=1
     export COLOPHON_SHIM_DIR="$SHIM_DIR"
     export COLOPHON_REAL_GIT="$REAL_GIT"
-    export PYTHONPATH="{src_dir}${{PYTHONPATH:+:$PYTHONPATH}}"
-    exec "{python_bin}" -m colophon.git_shim "$@"
+{pp}    exec "{python_bin}" -m colophon.git_shim "$@"
     ;;
   *)
     exec "$REAL_GIT" "$@"
@@ -273,7 +279,8 @@ esac
 """
 
 
-def _render_gh_shim(*, bin_dir: Path, src_dir: Path, python_bin: str) -> str:
+def _render_gh_shim(*, bin_dir: Path, src_dir: Path | None, python_bin: str) -> str:
+    pp = _pythonpath_line(src_dir)
     return f"""#!/bin/sh
 # colophon gh shim (write-only capture; read commands exec real gh directly)
 set -e
@@ -332,8 +339,7 @@ case "${{_w1}}:${{_w2}}" in
     export _COLOPHON_ACTIVE=1
     export COLOPHON_SHIM_DIR="$SHIM_DIR"
     export COLOPHON_REAL_GH="$REAL_GH"
-    export PYTHONPATH="{src_dir}${{PYTHONPATH:+:$PYTHONPATH}}"
-    exec "{python_bin}" -m colophon.gh_shim "$@"
+{pp}    exec "{python_bin}" -m colophon.gh_shim "$@"
     ;;
   *)
     exec "$REAL_GH" "$@"
@@ -342,10 +348,14 @@ esac
 """
 
 
-def _render_cli_shim(*, src_dir: Path, python_bin: str) -> str:
+def _render_cli_shim(*, src_dir: Path | None, python_bin: str) -> str:
+    pp = (
+        f'export PYTHONPATH="{src_dir}${{PYTHONPATH:+:$PYTHONPATH}}"\n'
+        if (src_dir and src_dir.is_dir())
+        else ""
+    )
     return f"""#!/bin/sh
-export PYTHONPATH="{src_dir}${{PYTHONPATH:+:$PYTHONPATH}}"
-exec "{python_bin}" -m colophon.cli "$@"
+{pp}exec "{python_bin}" -m colophon.cli "$@"
 """
 
 
