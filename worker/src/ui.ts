@@ -179,14 +179,18 @@ function renderEntryBox(entry) {
     '</div>';
 }
 
-async function runLookup(raw) {
+async function runLookup(raw, updateUrl = true) {
   const status = document.getElementById('status');
   const out = document.getElementById('results');
-  if (!raw.trim()) return;
-  const parsed = await resolveInput(raw);
+  const trimmed = raw.trim();
+  if (!trimmed) return;
+  const parsed = await resolveInput(trimmed);
   if (parsed.type === 'entry') {
     location.href = '/e/' + encodeURIComponent(parsed.id);
     return;
+  }
+  if (updateUrl) {
+    history.replaceState(null, '', '/#q=' + encodeURIComponent(trimmed));
   }
   status.textContent = 'Hashed ' + parsed.label + ' → ' + parsed.hashes[0].slice(0, 16) + '…';
   const res = await fetch('/api/v1/index/retrieve', {
@@ -201,16 +205,36 @@ async function runLookup(raw) {
     : '<p class="muted">No attestation found for ' + parsed.hashes[0].slice(0, 16) + '…</p>';
 }
 
+function initialQuery() {
+  const hash = location.hash.startsWith('#') ? location.hash.slice(1) : '';
+  const fromHash = new URLSearchParams(hash).get('q');
+  if (fromHash) return fromHash;
+  return new URLSearchParams(location.search).get('q') || '';
+}
+
 document.getElementById('lookup').addEventListener('submit', (e) => {
   e.preventDefault();
-  runLookup(document.getElementById('q').value);
+  runLookup(document.getElementById('q').value, true);
 });
 document.querySelectorAll('a.ex').forEach((a) => {
   a.addEventListener('click', (e) => {
     e.preventDefault();
     document.getElementById('q').value = a.dataset.q;
-    runLookup(a.dataset.q);
+    runLookup(a.dataset.q, true);
   });
+});
+
+const startQ = initialQuery();
+if (startQ) {
+  document.getElementById('q').value = startQ;
+  runLookup(startQ, false);
+}
+window.addEventListener('hashchange', () => {
+  const q = initialQuery();
+  if (q) {
+    document.getElementById('q').value = q;
+    runLookup(q, false);
+  }
 });
 </script>
 `,
