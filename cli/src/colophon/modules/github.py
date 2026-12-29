@@ -116,8 +116,41 @@ def fetch_github_pubkeys(username: str) -> set[str]:
     return keys
 
 
+def _enrich_issue_comment(
+    real_gh: str, repo: str, number: str, comment_id: str
+) -> dict[str, Any] | None:
+    try:
+        res = subprocess.run(
+            [real_gh, "api", f"repos/{repo}/issues/comments/{comment_id}"],
+            capture_output=True,
+            text=True,
+            timeout=8,
+        )
+    except OSError, subprocess.SubprocessError:
+        return None
+    if res.returncode != 0 or not res.stdout.strip():
+        return None
+    with contextlib.suppress(json.JSONDecodeError):
+        data = json.loads(res.stdout)
+        user = data.get("user")
+        login = user.get("login") if isinstance(user, dict) else None
+        body = " ".join(str(data.get("body") or "").split())
+        snippet = body[:80] + "…" if len(body) > 80 else body
+        return {
+            "kind": "comment",
+            "repo": repo,
+            "number": int(number),
+            "node_id": data.get("node_id"),
+            "title": snippet,
+            "state": "COMMENT",
+            "author": login,
+            "url": data.get("html_url"),
+        }
+    return None
+
+
 def enrich_ref(target: str) -> dict[str, Any] | None:
-    """Enrich a GitHub PR/issue URL or `owner/repo#num` using the caller's local `gh` CLI."""
+    """Enrich a GitHub PR/issue/comment URL or `owner/repo#num` using the caller's `gh` CLI."""
     real_gh = find_real_binary("gh", exclude_dir=os.environ.get("COLOPHON_SHIM_DIR"))
     if not real_gh:
         return None
@@ -126,6 +159,12 @@ def enrich_ref(target: str) -> dict[str, Any] | None:
     if parsed:
         repo = parsed["repo"]
         number = parsed["number"]
+        if parsed["kind"] == "comment" and ":issuecomment-" in parsed["external_id"]:
+            cid = parsed["external_id"].split(":issuecomment-", 1)[1]
+            if cid.isdigit():
+                comment_info = _enrich_issue_comment(real_gh, repo, number, cid)
+                if comment_info:
+                    return comment_info
         kinds = ["pr"] if parsed["kind"] == "pr" else ["issue"]
     elif m := _REF_RE.match(target.strip()):
         repo = m.group("repo")
