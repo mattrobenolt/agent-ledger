@@ -27,8 +27,9 @@ export interface InTotoSubject {
 }
 
 export interface OpaquePredicate {
-  session: string;
+  session?: string;
   aliasOf?: string;
+  sealed?: string;
   ts: string;
   ext?: Record<string, unknown>;
 }
@@ -107,8 +108,8 @@ export async function validateAndVerifyDsse(
   }
 
   const pred = statement.predicate;
-  if (!pred?.session || !pred?.ts) {
-    return { ok: false, error: "missing predicate.session or predicate.ts" };
+  if (!pred?.ts) {
+    return { ok: false, error: "missing predicate.ts" };
   }
   if (pred.aliasOf && !HEX64.test(pred.aliasOf)) {
     return { ok: false, error: "predicate.aliasOf must be 64-hex" };

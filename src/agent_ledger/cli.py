@@ -160,6 +160,7 @@ def _cmd_attest(args: argparse.Namespace) -> int:
         alias_of_uri=args.alias_of,
         ext=ext or None,
         signing_key=Path(args.signing_key).expanduser() if args.signing_key else None,
+        seal=True if args.seal else None,
     )
     s_hash = subject_hash(args.subject_uri)
     out = {
@@ -758,6 +759,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_att.add_argument("--alias-of", help="Previous canonical subject URI superseded by this one")
     p_att.add_argument("--ext", action="append", help="Extra key=value public metadata")
     p_att.add_argument("--signing-key", help="Path to SSH signing key")
+    p_att.add_argument("--seal", action="store_true", help="Encrypt session metadata with age")
     p_att.add_argument("--session", help="Session ID (when not inside an agent shell)")
     p_att.add_argument("--json", action="store_true")
     p_att.set_defaults(func=_cmd_attest)

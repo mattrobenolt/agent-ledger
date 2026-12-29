@@ -71,8 +71,11 @@ function renderCard(entry) {
   const stmt = JSON.parse(atob(entry.envelope.payload));
   const p = stmt.predicate;
   const subj = (stmt.subject[0] && stmt.subject[0].digest && stmt.subject[0].digest.sha256) || "";
+  const label = p.session
+    ? 'session <a href="#session=' + encodeURIComponent(p.session) + '">' + p.session + '</a>'
+    : (p.sealed ? 'sealed (age-encrypted)' : 'opaque entry');
   return '<div class="card">' +
-    '<div class="row"><div><strong>session <a href="#session=' + encodeURIComponent(p.session) + '">' + p.session + '</a></strong></div>' +
+    '<div class="row"><div><strong>' + label + '</strong></div>' +
     '<div class="muted">' + p.ts + '</div></div>' +
     '<div class="muted" style="margin-top:6px">subject: ' + subj.slice(0, 20) + '… · ' +
     'entry: <a href="/api/v1/log/entries/' + entry.id + '">' + entry.id.slice(0, 12) + '</a></div></div>';
@@ -80,17 +83,24 @@ function renderCard(entry) {
 
 async function loadStream() {
   const hash = location.hash;
-  let res, title = "Recent Entries";
+  const titleEl = document.getElementById("stream-title");
+  const el = document.getElementById("stream");
   if (hash.startsWith("#session=")) {
     const s = decodeURIComponent(hash.slice(9));
-    title = "Session " + s;
-    res = await fetch("/api/v1/index/retrieve", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ session: s }) });
-  } else {
-    res = await fetch("/api/v1/log/recent?limit=30");
+    titleEl.textContent = "Session " + s;
+    const res = await fetch("/api/v1/index/retrieve", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ session: s }) });
+    const data = await res.json();
+    el.innerHTML = (data.entries || []).length ? data.entries.map(renderCard).join("") : '<p class="muted">No entries for session.</p>';
+    return;
   }
-  document.getElementById("stream-title").textContent = title;
+  const res = await fetch("/api/v1/log/recent?limit=30");
+  if (!res.ok) {
+    titleEl.textContent = "";
+    el.innerHTML = '<p class="muted">Lookup-only public ledger. Paste a commit SHA, GitHub URL, owner/repo#num, or subject URI above to query.</p>';
+    return;
+  }
+  titleEl.textContent = "Recent Entries (debug)";
   const data = await res.json();
-  const el = document.getElementById("stream");
   el.innerHTML = (data.entries || []).length ? data.entries.map(renderCard).join("") : '<p class="muted">No entries yet.</p>';
 }
 

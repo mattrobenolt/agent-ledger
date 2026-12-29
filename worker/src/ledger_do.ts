@@ -8,6 +8,7 @@ import { validateAndVerifyDsse, type DsseEnvelope } from "./dsse.ts";
 export interface Env {
   LEDGER: DurableObjectNamespace;
   ARCHIVE: R2Bucket;
+  DEBUG_FEED?: string;
 }
 
 export interface LogEntry {
@@ -90,7 +91,7 @@ export class LedgerDO {
       hashes[0],
       pred.aliasOf ?? null,
       signer,
-      pred.session,
+      pred.session ?? "",
       pred.ts,
       envelopeJson,
       ingestedAt,
@@ -222,6 +223,9 @@ export class LedgerDO {
     }
 
     if (request.method === "GET" && path === "/api/v1/log/recent") {
+      if (this.env.DEBUG_FEED !== "1") {
+        return jsonResponse({ error: "public feed disabled; use POST /api/v1/index/retrieve" }, 404);
+      }
       const limit = Math.min(Number(url.searchParams.get("limit") || 50), 200);
       const rows = this.sql
         .exec("SELECT id, envelope_json, ingested_at FROM entries ORDER BY ts DESC LIMIT ?", limit)

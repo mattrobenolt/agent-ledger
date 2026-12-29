@@ -1,17 +1,26 @@
-"""Sign and queue an opaque DSSE + in-toto v1 attestation into the local outbox/cache."""
+"""Sign and queue a DSSE + in-toto v1 attestation (plain or age-sealed) into the local outbox."""
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .db import LedgerDB, utc_now
-from .signing import resolve_signing_key, sign_statement
+from .seal import seal_json
+from .signing import read_pubkey_line, resolve_signing_key, sign_statement
 from .spec import build_statement
 from .sync import spawn_background_sync
 
 if TYPE_CHECKING:
     from .context import AgentContext
+
+
+def _extra_recipients() -> list[str]:
+    raw = os.environ.get("AGENT_LEDGER_RECIPIENTS", "").strip()
+    if not raw:
+        return []
+    return [line.strip() for line in raw.splitlines() if line.strip()]
 
 
 def record_attestation(
@@ -22,22 +31,46 @@ def record_attestation(
     alias_of_uri: str | None = None,
     ext: dict[str, Any] | None = None,
     signing_key: Path | None = None,
+    seal: bool | None = None,
+    recipients: list[str] | None = None,
     auto_sync: bool = True,
 ) -> str:
-    """Build, SSH-sign (DSSE), cache locally, and optionally background-sync an opaque entry."""
+    """Build, optionally age-seal, SSH-sign (DSSE), cache locally, and background-sync."""
     key_path = signing_key or resolve_signing_key()
     if not key_path:
         raise RuntimeError(
             "No SSH signing key found. Set AGENT_LEDGER_SIGNING_KEY or git user.signingkey."
         )
 
+    should_seal = seal if seal is not None else (os.environ.get("AGENT_LEDGER_SEAL") == "1")
+    sealed_blob: str | None = None
+    public_session: str | None = ctx.session_id
+
+    if should_seal:
+        pubkey = read_pubkey_line(key_path)
+        rcpts = recipients if recipients is not None else [pubkey, *_extra_recipients()]
+        secret_meta: dict[str, Any] = {"session": ctx.session_id, "agent": ctx.agent}
+        if ctx.agent_name:
+            secret_meta["name"] = ctx.agent_name
+        if ctx.model:
+            secret_meta["model"] = ctx.model
+        sealed_blob = seal_json(secret_meta, recipients=rcpts)
+        public_session = None
+
+    public_ext = dict(ext) if ext else {}
+    if not should_seal and os.environ.get("AGENT_LEDGER_PUBLIC_META") == "1":
+        public_ext.setdefault("agent", ctx.agent)
+        if ctx.model:
+            public_ext.setdefault("model", ctx.model)
+
     stmt = build_statement(
         subject_uri=subject_uri,
-        session_id=ctx.session_id,
+        session_id=public_session,
         ts=utc_now(),
         alias_uris=alias_uris,
         alias_of_uri=alias_of_uri,
-        ext=ext,
+        sealed=sealed_blob,
+        ext=public_ext or None,
     )
     envelope = sign_statement(stmt, signing_key=key_path)
     with LedgerDB() as db:

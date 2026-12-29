@@ -92,9 +92,9 @@ class PublicLedgerStore:
             hashes.append(h)
 
         pred = stmt.get("predicate") or {}
+        if not pred.get("ts"):
+            return False, "missing predicate.ts"
         session_id = str(pred.get("session") or (pred.get("actor") or {}).get("session") or "")
-        if not session_id:
-            return False, "missing predicate.session"
 
         if not verify_dsse(env):
             return False, "invalid DSSE signature"

@@ -117,13 +117,14 @@ def candidate_subject_hashes(target: str) -> list[str]:
 def build_statement(
     *,
     subject_uri: str,
-    session_id: str,
     ts: str,
+    session_id: str | None = None,
     alias_uris: list[str] | None = None,
     alias_of_uri: str | None = None,
+    sealed: str | None = None,
     ext: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Build an opaque in-toto Statement v1 containing only blind hashes and a session GUID."""
+    """Build an in-toto Statement v1 with blind-hashed subjects and optional plain/sealed fields."""
     subjects: list[dict[str, Any]] = [
         {"name": "primary", "digest": {"sha256": subject_hash(subject_uri)}}
     ]
@@ -134,12 +135,13 @@ def build_statement(
             seen.add(h)
             subjects.append({"name": "alias", "digest": {"sha256": h}})
 
-    predicate: dict[str, Any] = {
-        "session": session_id,
-        "ts": ts,
-    }
+    predicate: dict[str, Any] = {"ts": ts}
+    if session_id:
+        predicate["session"] = session_id
     if alias_of_uri:
         predicate["aliasOf"] = subject_hash(alias_of_uri)
+    if sealed:
+        predicate["sealed"] = sealed
     if ext:
         predicate["ext"] = ext
 

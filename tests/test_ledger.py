@@ -464,3 +464,65 @@ def test_background_auto_sync_and_parallel_agents(harness: Harness) -> None:
         httpd.shutdown()
         httpd.server_close()
         store.close()
+
+
+def test_age_sealed_attestation_confidentiality(harness: Harness) -> None:
+    # Second keypair representing a stranger without decryption access.
+    stranger_key = harness.root / "stranger_ed25519"
+    subprocess.run(
+        ["ssh-keygen", "-t", "ed25519", "-N", "", "-f", str(stranger_key), "-q"],
+        check=True,
+    )
+
+    httpd, store = make_server("127.0.0.1", 0, harness.root / "sealed_server.db")
+    remote_url = f"http://127.0.0.1:{httpd.server_address[1]}"
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+
+    try:
+        harness.run(["agent-ledger", "attest", "linear:issue:SEC-1", "--seal"], agent=True)
+        harness.run(["agent-ledger", "sync", "--remote", remote_url], agent=False)
+
+        # Stranger queries remote: signature verifies, but session/agent/model are sealed!
+        stranger_db = harness.root / "stranger.db"
+        stranger_who = json.loads(
+            harness.run(
+                [
+                    "agent-ledger",
+                    "who",
+                    "linear:issue:SEC-1",
+                    "--remote",
+                    remote_url,
+                    "--include-envelope",
+                    "--json",
+                ],
+                agent=False,
+                extra={
+                    "AGENT_LEDGER_DB": str(stranger_db),
+                    "AGENT_LEDGER_SIGNING_KEY": str(stranger_key),
+                },
+            ).stdout
+        )
+        assert len(stranger_who) == 1
+        assert stranger_who[0]["verified"] is True
+        assert stranger_who[0]["sealed"] is True
+        assert stranger_who[0]["session"] is None
+        assert SESSION_ID not in json.dumps(stranger_who[0]["envelope"])
+
+        # Owner queries remote with their SSH key: automatically unseals session + agent metadata!
+        owner_db = harness.root / "owner_fresh.db"
+        owner_who = json.loads(
+            harness.run(
+                ["agent-ledger", "who", "linear:issue:SEC-1", "--remote", remote_url, "--json"],
+                agent=False,
+                extra={"AGENT_LEDGER_DB": str(owner_db)},
+            ).stdout
+        )
+        assert owner_who[0]["verified"] is True
+        assert owner_who[0]["sealed"] is True
+        assert owner_who[0]["session"] == SESSION_ID
+        assert owner_who[0]["local"]["unsealed"]["name"] == "steve"
+        assert owner_who[0]["local"]["unsealed"]["model"] == "gemini-4-neon"
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        store.close()

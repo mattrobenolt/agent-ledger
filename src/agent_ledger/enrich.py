@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 from typing import Any
 
+from .seal import unseal_json
 from .signing import ssh_pubkey_fingerprint, verify_dsse
 from .spec import decode_statement, entry_id, git_commit_uri, subject_hash
 from .util import find_real_binary, git_output, git_repo_identity
@@ -158,16 +159,25 @@ def normalize_entry(
     pubkey_line, signer_fp = _signer_key_and_fp(env)
 
     local: dict[str, Any] = {}
+    sealed_raw = pred.get("sealed")
+    is_sealed = isinstance(sealed_raw, str) and bool(sealed_raw)
+    if is_sealed:
+        unsealed = unseal_json(sealed_raw)
+        if unsealed:
+            local["unsealed"] = unsealed
+            if not session_id and unsealed.get("session"):
+                session_id = str(unsealed["session"])
+
     if pubkey_line:
         identity = enrich_signer_from_allowed_signers(pubkey_line)
         if identity:
             local["signer_identity"] = identity
 
-    pi_meta = enrich_pi_session(session_id) if deep_enrich else None
+    pi_meta = enrich_pi_session(session_id) if (deep_enrich and session_id) else None
     if pi_meta:
         local["pi"] = pi_meta
         local["pi_session_file"] = pi_meta["file"]
-    else:
+    elif session_id:
         pi_log = find_pi_session_file(session_id)
         if pi_log:
             local["pi_session_file"] = pi_log
@@ -186,7 +196,8 @@ def normalize_entry(
         "source": source,
         "verified": verify_dsse(env),
         "signer": signer_fp,
-        "session": session_id,
+        "session": session_id or None,
+        "sealed": is_sealed,
         "subject": primary_hash,
         "ts": pred.get("ts"),
         "local": local,
