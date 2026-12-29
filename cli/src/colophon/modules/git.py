@@ -18,7 +18,7 @@ from colophon.core.enrich import normalize_entry
 from colophon.core.record import record_attestation
 from colophon.core.spec import subject_hash
 from colophon.core.sync import default_remote_url, remote_lookup
-from colophon.core.util import debug, find_real_binary, pythonpath_export, runtime_path_export
+from colophon.core.util import debug, find_real_binary
 from colophon.render import console, render_git_blame, render_git_log, render_who
 
 _GITHUB_REMOTE_RE = re.compile(
@@ -370,20 +370,19 @@ def shim_main(argv: list[str] | None = None) -> int:
     return proc.returncode
 
 
-def render_shim(*, bin_dir: Path, src_dir: Path | None, python_bin: str) -> str:
-    pp = pythonpath_export(src_dir, indent="    ")
-    rt = runtime_path_export(indent="    ")
-    return f"""#!/bin/sh
-# colophon git shim (write-only capture; read commands exec real git directly)
+def render_shim(*, bin_dir: Path | None = None) -> str:
+    del bin_dir
+    return """#!/bin/sh
+# colophon git shim (static, store-path-free; delegates writes to `colo _shim git`)
 set -e
-SHIM_DIR="{bin_dir}"
+SHIM_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 
 _new_path=""
 _old_ifs="$IFS"
 IFS=":"
 for _d in $PATH; do
   if [ "$_d" != "$SHIM_DIR" ]; then
-    _new_path="${{_new_path:+${{_new_path}}:}}$_d"
+    _new_path="${_new_path:+${_new_path}:}$_d"
   fi
 done
 IFS="$_old_ifs"
@@ -395,9 +394,9 @@ if [ -z "$REAL_GIT" ]; then
 fi
 export PATH="$_new_path"
 
-if [ "${{_COLOPHON_ACTIVE:-}}" = "1" ] || ( [ -z "${{PI_SESSION_ID:-}}" ] \
-  && [ -z "${{COLOPHON_SESSION_ID:-}}" ] && [ -z "${{AGENT_SESSION_ID:-}}" ] \
-  && [ -z "${{CLAUDE_SESSION_ID:-}}" ] ); then
+if [ "${_COLOPHON_ACTIVE:-}" = "1" ] || ( [ -z "${PI_SESSION_ID:-}" ] \
+  && [ -z "${COLOPHON_SESSION_ID:-}" ] && [ -z "${AGENT_SESSION_ID:-}" ] \
+  && [ -z "${CLAUDE_SESSION_ID:-}" ] ); then
   exec "$REAL_GIT" "$@"
 fi
 
@@ -426,10 +425,14 @@ done
 
 case "$_sub" in
   commit|cherry-pick|merge|rebase|revert|am)
+    COLO_BIN="${COLOPHON_COLO_BIN:-$(command -v colo 2>/dev/null || true)}"
+    if [ -z "$COLO_BIN" ]; then
+      exec "$REAL_GIT" "$@"
+    fi
     export _COLOPHON_ACTIVE=1
     export COLOPHON_SHIM_DIR="$SHIM_DIR"
     export COLOPHON_REAL_GIT="$REAL_GIT"
-{pp}{rt}    exec "{python_bin}" -m colophon.git_shim "$@"
+    exec "$COLO_BIN" _shim git "$@"
     ;;
   *)
     exec "$REAL_GIT" "$@"

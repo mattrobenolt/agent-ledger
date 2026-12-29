@@ -22,7 +22,7 @@ from colophon.core.enrich import normalize_entry
 from colophon.core.record import record_attestation
 from colophon.core.spec import subject_hash
 from colophon.core.sync import default_remote_url, remote_lookup
-from colophon.core.util import debug, find_real_binary, pythonpath_export, runtime_path_export
+from colophon.core.util import debug, find_real_binary
 from colophon.render import render_gh_list
 
 from .git import git_commit_uri, git_output, git_patch_id, git_patch_uri
@@ -638,20 +638,19 @@ def shim_main(argv: list[str] | None = None) -> int:
     return proc.returncode
 
 
-def render_shim(*, bin_dir: Path, src_dir: Path | None, python_bin: str) -> str:
-    pp = pythonpath_export(src_dir, indent="    ")
-    rt = runtime_path_export(indent="    ")
-    return f"""#!/bin/sh
-# colophon gh shim (write-only capture; read commands exec real gh directly)
+def render_shim(*, bin_dir: Path | None = None) -> str:
+    del bin_dir
+    return """#!/bin/sh
+# colophon gh shim (static, store-path-free; delegates writes to `colo _shim gh`)
 set -e
-SHIM_DIR="{bin_dir}"
+SHIM_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 
 _new_path=""
 _old_ifs="$IFS"
 IFS=":"
 for _d in $PATH; do
   if [ "$_d" != "$SHIM_DIR" ]; then
-    _new_path="${{_new_path:+${{_new_path}}:}}$_d"
+    _new_path="${_new_path:+${_new_path}:}$_d"
   fi
 done
 IFS="$_old_ifs"
@@ -663,9 +662,9 @@ if [ -z "$REAL_GH" ]; then
 fi
 export PATH="$_new_path"
 
-if [ "${{_COLOPHON_ACTIVE:-}}" = "1" ] || ( [ -z "${{PI_SESSION_ID:-}}" ] \
-  && [ -z "${{COLOPHON_SESSION_ID:-}}" ] && [ -z "${{AGENT_SESSION_ID:-}}" ] \
-  && [ -z "${{CLAUDE_SESSION_ID:-}}" ] ); then
+if [ "${_COLOPHON_ACTIVE:-}" = "1" ] || ( [ -z "${PI_SESSION_ID:-}" ] \
+  && [ -z "${COLOPHON_SESSION_ID:-}" ] && [ -z "${AGENT_SESSION_ID:-}" ] \
+  && [ -z "${CLAUDE_SESSION_ID:-}" ] ); then
   exec "$REAL_GH" "$@"
 fi
 
@@ -694,12 +693,16 @@ for _arg in "$@"; do
   esac
 done
 
-case "${{_w1}}:${{_w2}}" in
+case "${_w1}:${_w2}" in
   issue:create|issue:comment|pr:create|pr:comment|pr:review|pr:merge|stack:submit|stack:merge|stack:rebase|stack:sync)
+    COLO_BIN="${COLOPHON_COLO_BIN:-$(command -v colo 2>/dev/null || true)}"
+    if [ -z "$COLO_BIN" ]; then
+      exec "$REAL_GH" "$@"
+    fi
     export _COLOPHON_ACTIVE=1
     export COLOPHON_SHIM_DIR="$SHIM_DIR"
     export COLOPHON_REAL_GH="$REAL_GH"
-{pp}{rt}    exec "{python_bin}" -m colophon.gh_shim "$@"
+    exec "$COLO_BIN" _shim gh "$@"
     ;;
   *)
     exec "$REAL_GH" "$@"

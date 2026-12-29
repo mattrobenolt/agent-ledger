@@ -165,7 +165,8 @@ class Harness:
                 "COLOPHON_NAME",
             ):
                 del env[key]
-        env["PATH"] = f"{self.shim_dir}:{self.fake_bin}:{env.get('PATH', '')}"
+        venv_bin = str(Path(sys.executable).parent)
+        env["PATH"] = f"{self.shim_dir}:{venv_bin}:{self.fake_bin}:{env.get('PATH', '')}"
         env["XDG_CONFIG_HOME"] = str(self.root / "xdg_config")
         env["COLOPHON_DB"] = str(self.db_path)
         env["COLOPHON_REMOTE"] = "off"
@@ -248,33 +249,26 @@ def harness(tmp_path: Path) -> Harness:
     return h
 
 
-def test_installed_shims_bake_package_paths(tmp_path: Path) -> None:
-    """Shims must work when sys.executable cannot import colophon on its own."""
-    venv = tmp_path / "bare-venv"
-    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True)
-    site_dirs = [str(Path(p).resolve()) for p in sys.path if p and Path(p).is_dir()]
-    wrapper = tmp_path / "wrapped-colo"
-    _make_executable(
-        wrapper,
-        f"""#!{venv / "bin" / "python"}
-import site, sys
-for p in {site_dirs!r}:
-    site.addsitedir(p)
-sys.argv = ["colo", "install", "--bin-dir", {str(tmp_path / "shims")!r}]
-from colophon.cli import main
-main()
-""",
-    )
-    env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path)}
-    res = subprocess.run([str(wrapper)], capture_output=True, text=True, env=env)
-    assert res.returncode == 0, res.stderr
-    out = subprocess.run(
-        [str(tmp_path / "shims" / "colo"), "--help"],
+def test_installed_shims_are_static_and_store_path_free(tmp_path: Path) -> None:
+    """Installed git/gh shims delegate to `colo _shim` with zero baked store paths."""
+    shims_dir = tmp_path / "shims"
+    shims_dir.mkdir()
+    legacy = shims_dir / "colo"
+    legacy.write_text('#!/bin/sh\nexec python3 -m colophon.cli "$@"\n', encoding="utf-8")
+
+    res = subprocess.run(
+        [sys.executable, "-m", "colophon.cli", "install", "--bin-dir", str(shims_dir)],
         capture_output=True,
         text=True,
-        env=env,
+        check=True,
     )
-    assert out.returncode == 0, out.stderr
+    assert "installed" in res.stdout
+    assert not legacy.exists()
+    for name in ("git", "gh"):
+        content = (shims_dir / name).read_text(encoding="utf-8")
+        assert "/nix/store/" not in content
+        assert "PYTHONPATH" not in content
+        assert f'exec "$COLO_BIN" _shim {name} "$@"' in content
 
 
 def test_human_commit_is_not_recorded(harness: Harness) -> None:

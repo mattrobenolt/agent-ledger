@@ -45,6 +45,10 @@ python314Packages.buildPythonApplication {
     ])
   ];
 
+  postInstall = ''
+    $out/bin/colo install --bin-dir "$out/share/colophon/shims"
+  '';
+
   doCheck = false;
 
   meta = {

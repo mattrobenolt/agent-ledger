@@ -51,11 +51,13 @@ from .core.sync import (
     sync_pending,
     verify_entry_offline,
 )
-from .core.util import debug, pythonpath_export, runtime_path_export
+from .core.util import debug
 from .modules import ARTIFACT_MODULES, build_open_command, resolve_target
 from .modules.git import render_shim as render_git_shim
+from .modules.git import shim_main as git_shim_main
 from .modules.github import fetch_github_pubkeys
 from .modules.github import render_shim as render_gh_shim
+from .modules.github import shim_main as gh_shim_main
 from .modules.pi import find_pi_session_file
 from .render import (
     console,
@@ -132,14 +134,6 @@ def _follow_same_signer_relations(
 
         if related:
             rec["related"] = related
-
-
-def _render_cli_shim(*, src_dir: Path | None, python_bin: str) -> str:
-    pp = pythonpath_export(src_dir)
-    rt = runtime_path_export()
-    return f"""#!/bin/sh
-{pp}{rt}exec "{python_bin}" -m colophon.cli "$@"
-"""
 
 
 @click.group(context_settings={"help_option_names": ["-h", "--help"]})
@@ -1084,22 +1078,35 @@ def status(as_json: bool) -> None:
     click.echo(f"gh:       {info['gh_on_path']}")
 
 
+@main.command(
+    "_shim",
+    hidden=True,
+    context_settings={"ignore_unknown_options": True, "allow_extra_args": True},
+)
+@click.argument("tool", type=click.Choice(["git", "gh"]))
+@click.pass_context
+def run_shim(ctx: click.Context, tool: str) -> None:
+    """Internal entrypoint invoked by static git/gh shims."""
+    rc = git_shim_main(ctx.args) if tool == "git" else gh_shim_main(ctx.args)
+    raise SystemExit(rc)
+
+
 @main.command()
 @click.option("--bin-dir", default="~/.pi/agent/bin", show_default=True)
 def install(bin_dir: str) -> None:
-    """Install git, gh, and colo shims into a target bin directory."""
-    repo_root = Path(__file__).resolve().parents[2]
-    src_dir = repo_root / "src"
+    """Install static, store-path-free git and gh shims into a target bin directory."""
     target = Path(bin_dir).expanduser().resolve()
     target.mkdir(parents=True, exist_ok=True)
-    python_bin = sys.executable
 
-    shims = [
-        ("git", render_git_shim(bin_dir=target, src_dir=src_dir, python_bin=python_bin)),
-        ("gh", render_gh_shim(bin_dir=target, src_dir=src_dir, python_bin=python_bin)),
-        ("colo", _render_cli_shim(src_dir=src_dir, python_bin=python_bin)),
-    ]
-    for name, content in shims:
+    # Remove any legacy baked `colo` shim so it never shadows the profile `colo` binary.
+    legacy_colo = target / "colo"
+    if legacy_colo.is_file():
+        head = legacy_colo.read_text(encoding="utf-8", errors="ignore")[:300]
+        if "colophon.cli" in head:
+            legacy_colo.unlink()
+            click.echo(f"removed legacy {legacy_colo}")
+
+    for name, content in [("git", render_git_shim()), ("gh", render_gh_shim())]:
         dest = target / name
         dest.write_text(content, encoding="utf-8")
         dest.chmod(dest.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
