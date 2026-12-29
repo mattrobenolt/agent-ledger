@@ -115,6 +115,15 @@ def add_recipient(key_or_path: str) -> str:
         if dest.is_file()
         else []
     )
+    is_pq = raw.startswith("age1pq1")
+    if existing:
+        existing_pq = any(e.startswith("age1pq1") for e in existing)
+        existing_classic = any(not e.startswith("age1pq1") for e in existing)
+        if (is_pq and existing_classic) or (not is_pq and existing_pq):
+            raise ValueError(
+                "age cannot mix post-quantum (age1pq1...) and classic (age1.../ssh-...) "
+                "recipients in the same recipients file; use all age1pq1 or all classic keys"
+            )
     if raw not in existing:
         with dest.open("a", encoding="utf-8") as fh:
             fh.write(raw + "\n")
