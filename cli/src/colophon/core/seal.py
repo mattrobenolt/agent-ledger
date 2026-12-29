@@ -169,8 +169,9 @@ def resolve_recipients(signing_pubkey: str | None = None) -> list[str]:
         for chunk in env_rcpts.replace(",", "\n").splitlines():
             _add(chunk)
 
-    # 4. Include SSH signing pubkey by default when no explicit recipients list overrides it.
-    if signing_pubkey and (not out or (not rcpts_file.is_file() and not env_rcpts)):
+    # 4. Include SSH signing pubkey by default only for age-compatible SSH types (ed25519/rsa).
+    age_ssh_ok = bool(signing_pubkey and signing_pubkey.startswith(("ssh-ed25519 ", "ssh-rsa ")))
+    if age_ssh_ok and (not out or (not rcpts_file.is_file() and not env_rcpts)):
         _add(signing_pubkey)
 
     return out

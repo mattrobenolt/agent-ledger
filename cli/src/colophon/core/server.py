@@ -150,7 +150,7 @@ class PublicLedgerStore:
     def query_session(self, session: str, *, limit: int = 50) -> list[dict[str, Any]]:
         rows = self.conn.execute(
             "SELECT id, envelope_json, ingested_at FROM entries "
-            "WHERE session_id = ? OR session_id LIKE ? OR session_id LIKE ? "
+            "WHERE session_id != '' AND (session_id = ? OR session_id LIKE ? OR session_id LIKE ?) "
             "ORDER BY ts DESC LIMIT ?",
             (session, session + "%", "%" + session, min(limit, 200)),
         ).fetchall()
@@ -244,7 +244,12 @@ def make_server(
 
                 session = body.get("session")
                 if isinstance(session, str) and session.strip():
-                    items = store.query_session(session.strip(), limit=int(body.get("limit", 50)))
+                    sid = session.strip()
+                    if len(sid) < 8 or "%" in sid or "_" in sid:
+                        msg = "session query must be at least 8 chars and contain no wildcards"
+                        self._send_json({"error": msg}, 400)
+                        return
+                    items = store.query_session(sid, limit=int(body.get("limit", 50)))
                     self._send_json({"entries": items})
                     return
 

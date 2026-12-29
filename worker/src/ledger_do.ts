@@ -224,10 +224,16 @@ export class LedgerDO {
 
       if (typeof body.session === 'string' && body.session.trim().length > 0) {
         const sid = body.session.trim();
+        if (sid.length < 8 || /[%_]/u.test(sid)) {
+          return jsonResponse(
+            { error: 'session query must be at least 8 chars and contain no wildcards' },
+            400,
+          );
+        }
         const limit = Math.min(Number(body.limit || 50), 200);
         const rows = this.sql
           .exec(
-            'SELECT id, envelope_json, ingested_at FROM entries WHERE session_id = ? OR session_id LIKE ? OR session_id LIKE ? ORDER BY ts DESC LIMIT ?',
+            "SELECT id, envelope_json, ingested_at FROM entries WHERE session_id != '' AND (session_id = ? OR session_id LIKE ? OR session_id LIKE ?) ORDER BY ts DESC LIMIT ?",
             sid,
             sid + '%',
             '%' + sid,

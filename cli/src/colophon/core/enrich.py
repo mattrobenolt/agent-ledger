@@ -66,8 +66,8 @@ def normalize_entry(
     )
     if is_sealed and not public_only:
         unsealed = unseal_json(sealed_raw)
-        # Reject transplanted ciphertext whose bound subject digest does not match this statement.
-        if unsealed and unsealed.get("subject") in (None, primary_hash):
+        # Strictly require bound subject digest to match this statement (anti-transplant).
+        if unsealed and unsealed.get("subject") == primary_hash:
             local["unsealed"] = unsealed
             if not session_id and unsealed.get("session"):
                 session_id = str(unsealed["session"])

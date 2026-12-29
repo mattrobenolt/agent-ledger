@@ -68,22 +68,31 @@ Tools can speak the single-endpoint DSSE API natively (`POST /api/v1/log/entries
 
 ## Getting started
 
-Requires [`uv`](https://docs.astral.sh/uv/) (Python 3.14+) and an SSH signing key (`ssh-ed25519`, `ecdsa-sha2-nistp384`, `ecdsa-sha2-nistp521`, or RSA >= 3072-bit) configured in `git config user.signingkey` or `~/.ssh/`.
+### Try reading live provenance (no install, no keys needed)
 
-Try it immediately without installing:
+Requires [`uv`](https://docs.astral.sh/uv/) (Python 3.14+):
 
 ```sh
-# Check live provenance on this repository
 uvx --from "git+https://github.com/mattrobenolt/colophon#subdirectory=cli" colo who mattrobenolt/colophon#3 --public
-uvx --from "git+https://github.com/mattrobenolt/colophon#subdirectory=cli" colo who https://github.com/mattrobenolt/colophon/commit/ecd3d5d --public
+uvx --from "git+https://github.com/mattrobenolt/colophon#subdirectory=cli" colo who ecd3d5dded --public
 ```
 
-Install `colo` globally via `uv`:
+### Install `colo`
+
+Via `uv`:
 
 ```sh
 uv tool install "git+https://github.com/mattrobenolt/colophon#subdirectory=cli"
 colo doctor
 ```
+
+Or via Nix flakes (`packages.default`, `overlays.default`):
+
+```sh
+nix run github:mattrobenolt/colophon -- doctor
+```
+
+Attesting requires an SSH signing key (`ssh-ed25519`, `ecdsa-sha2-nistp384`, `ecdsa-sha2-nistp521`, or RSA >= 3072-bit) configured in `git config user.signingkey` or `~/.ssh/`. On macOS with 1Password (`gpg.ssh.program = .../op-ssh-sign`), `colo doctor` detects the agent-backed key and offers to create a local native `age` X25519 seal key (`~/.config/colophon/seal.key`) so you can decrypt sealed entries across machines (`colo keys init`, `colo keys list`, `colo keys add <key>`).
 
 ### Automatic capture via shims
 
@@ -94,7 +103,7 @@ colo install --bin-dir ~/.local/share/colophon/shims
 export PATH="$HOME/.local/share/colophon/shims:$PATH"
 ```
 
-Human shells have no agent session variable set, so the shims `exec` the real `git` and `gh` binaries directly in ~2 ms. Inside an agent session (`COLOPHON_SESSION_ID`, `PI_SESSION_ID`, `CLAUDE_SESSION_ID`, or `AGENT_SESSION_ID`), write commands (`git commit`, `rebase`, `cherry-pick`, `gh pr create`, `gh issue create`, `gh pr merge`) are automatically `age`-sealed, DSSE-signed, cached locally, and synced in the background.
+Human shells have no agent session variable set, so the shims `exec` the real `git` and `gh` binaries directly in ~2 ms. Inside an agent session (`COLOPHON_SESSION_ID`, `PI_SESSION_ID`, `CLAUDE_SESSION_ID`, or `AGENT_SESSION_ID`), write commands (`git commit`, `rebase`, `cherry-pick`, `gh pr create`, `gh issue create`, `gh pr merge`) are automatically `age`-sealed, DSSE-signed, cached locally, and synced in the background. Shims fail open if signing or network fails (`COLOPHON_DEBUG=1` prints errors to stderr; `colo status` shows unsynced rows, `colo sync` flushes them).
 
 Remove the shims cleanly at any time:
 
@@ -104,7 +113,7 @@ colo uninstall --bin-dir ~/.local/share/colophon/shims
 
 ### Everyday commands
 
-Every command supports `--json` for agent and script consumption.
+Query commands support `--json` for agent and script consumption.
 
 ```sh
 # Look up provenance for a commit, PR, issue, comment, or opaque URI
@@ -113,18 +122,27 @@ colo who mattrobenolt/colophon#3
 colo who mattrobenolt/colophon#3 --public   # see only what an external viewer sees
 colo who mattrobenolt/colophon#3 --raw      # raw DSSE envelope + decoded statement
 
+# Resume the originating pi, Claude Code, or Codex session in its cwd
+colo open HEAD --dry-run
+colo open mattrobenolt/colophon#3
+
 # Enriched git views (leaves real git log/blame untouched)
 colo git log -n 15
-colo git blame src/colophon/cli.py -L 1,25
+colo git blame cli/src/colophon/cli.py -L 1,25
 colo git show HEAD
 
-# Inspect a raw entry ID or list everything a session touched
-colo inspect <entry-id>
+# Inspect a 12+ char entry ID, verify against GitHub keys, or list a session
+colo inspect d370e000ec39 --public
+colo verify d370e000ec39 --github-user mattrobenolt
 colo session <session-id-prefix-or-suffix>
-colo verify <entry-id> --github-user mattrobenolt
 
-# Record any custom or non-git artifact
-colo attest linear:uuid:9f3c...
+# Record any custom or non-git artifact (pass --session outside an agent shell)
+colo attest linear:uuid:9f3c... --session my-session-id
+
+# Inspect local cache, flush pending syncs, or emit JSON Schema
+colo status
+colo sync
+colo schema statement
 ```
 
 ### Configuration
@@ -148,7 +166,7 @@ Settings live in `~/.config/colophon/config.toml` (managed via `colo config set 
 
 Colophon uses standard DSSE PAE, in-toto Statement v1, OpenSSH `SSHSIG`, FIPS 204 `ML-DSA-87` / `ML-DSA-65`, and optional `age` sealing. The Worker enforces a CNSA 2.0-aligned algorithm floor (`ML-DSA-87`, `ML-DSA-65`, `ecdsa-sha2-nistp521`, `ecdsa-sha2-nistp384`, `ssh-ed25519`, and `rsa-sha2-512`/`256` at 3072 bits or larger; P-256 and RSA under 3072 bits are rejected).
 
-A valid signature proves only that a key made a claim. Clients verify key ownership against the artifact's actual author, reject transplanted `age` ciphertexts, and traverse `relations[]` strictly within the same signer. Shims write to a local SQLite outbox (`~/.local/state/colophon/cache.db`) and sync asynchronously in the background so offline work never stalls.
+A valid signature proves only that a key made a claim. Clients verify key ownership against the artifact's actual author, reject transplanted `age` ciphertexts, and traverse `relations[]` strictly within the same verified signer. Shims write to a local SQLite outbox (`~/.local/state/colo/ledger.db`) and sync asynchronously in the background so offline work never stalls. The Python CLI signs and verifies OpenSSH `SSHSIG`; the Worker also accepts native FIPS 204 `ML-DSA-65` and `ML-DSA-87` envelopes.
 
 See [docs/SPEC.md](docs/SPEC.md) for the wire protocol and [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) for the full threat model.
 

@@ -66,6 +66,7 @@ def _follow_same_signer_relations(
     remote: str | None,
     *,
     max_depth: int = 4,
+    public_only: bool = False,
 ) -> None:
     """Client-side same-signer traversal of predicate.relations[] with cycle & depth bounds."""
     for rec in records:
@@ -101,8 +102,8 @@ def _follow_same_signer_relations(
                     debug(f"relation lookup failed: {exc}")
 
             for e in found:
-                norm = normalize_entry(e, source="relation")
-                if norm["signer"] != signer or norm["id"] in seen_ids:
+                norm = normalize_entry(e, source="relation", public_only=public_only)
+                if not norm["verified"] or norm["signer"] != signer or norm["id"] in seen_ids:
                     continue
                 seen_ids.add(norm["id"])
                 related.append(
@@ -249,7 +250,7 @@ def who(
                     )
 
         if records:
-            _follow_same_signer_relations(records, db, remote_url)
+            _follow_same_signer_relations(records, db, remote_url, public_only=public_only)
 
     if as_json:
         click.echo(json.dumps(records, indent=2))

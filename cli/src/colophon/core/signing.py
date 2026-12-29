@@ -12,6 +12,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from .config import get_str_setting
 from .spec import (
     IN_TOTO_PAYLOAD_TYPE,
     SSHSIG_NAMESPACE,
@@ -83,7 +84,10 @@ def _allowed_signers_config() -> str | None:
 
 def resolve_signing_key() -> Path | str | None:
     """Return an on-disk key Path or a literal SSH public key string (for ssh-agent/1Password)."""
-    for raw in (os.environ.get("COLOPHON_SIGNING_KEY"), _git_config("user.signingkey")):
+    for raw in (
+        get_str_setting("signing_key", "COLOPHON_SIGNING_KEY"),
+        _git_config("user.signingkey"),
+    ):
         if not raw:
             continue
         if is_literal_pubkey(raw):

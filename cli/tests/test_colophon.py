@@ -113,6 +113,7 @@ class Harness:
             ):
                 del env[key]
         env["PATH"] = f"{self.shim_dir}:{self.fake_bin}:{env.get('PATH', '')}"
+        env["XDG_CONFIG_HOME"] = str(self.root / "xdg_config")
         env["COLOPHON_DB"] = str(self.db_path)
         env["COLOPHON_REMOTE"] = "off"
         env["COLOPHON_SIGNING_KEY"] = str(self.key_path)

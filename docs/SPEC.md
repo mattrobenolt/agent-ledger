@@ -10,15 +10,15 @@ See [THREAT_MODEL.md](THREAT_MODEL.md) for privacy, trust, and security boundari
 
 Every artifact is identified by a canonical subject URI scoped to its originating system. Immutable provider identifiers are preferred as primary subjects; human-readable locators may be attached as secondary aliases.
 
-| System                  | Canonical Subject URI                                                 | Notes                                         |
-| ----------------------- | --------------------------------------------------------------------- | --------------------------------------------- |
-| Git commit              | `git:commit:<40-or-64-hex-sha>`                                       | Immutable (SHA-1 or SHA-256 repos)            |
-| Git patch-id            | `git:patch:<40-hex-patch-id>`                                         | Heuristic hint only (whitespace-insensitive)  |
-| GitHub node             | `github:node:<graphql-node-id>`                                       | Preferred immutable GitHub ID                 |
-| GitHub issue / PR       | `github:issue:<owner>/<repo>#<num>`, `github:pr:<owner>/<repo>#<num>` | Lowercase `owner/repo`; breaks on repo rename |
-| GitHub comment / review | `github:comment:<owner>/<repo>#<num>:<fragment>`                      | Secondary locator                             |
-| Linear UUID             | `linear:uuid:<uuid>`                                                  | Preferred immutable Linear ID                 |
-| Arbitrary tool          | `<system>:<type>:<opaque-id>`                                         | Tool-defined canonical form                   |
+| System                  | Canonical Subject URI                                                                       | Notes                                         |
+| ----------------------- | ------------------------------------------------------------------------------------------- | --------------------------------------------- |
+| Git commit              | `git:commit:<40-or-64-hex-sha>`                                                             | Immutable (SHA-1 or SHA-256 repos)            |
+| Git patch-id            | `git:patch:<40-hex-patch-id>`                                                               | Heuristic hint only (whitespace-insensitive)  |
+| GitHub node             | `github:node:<graphql-node-id>`                                                             | Preferred immutable GitHub ID                 |
+| GitHub issue / PR       | `github:issue:<owner>/<repo>#<num>`, `github:pr:<owner>/<repo>#<num>`                       | Lowercase `owner/repo`; breaks on repo rename |
+| GitHub comment / review | `github:comment:<owner>/<repo>#<num>:<fragment>`, `github:review:<owner>/<repo>#<num>:<id>` | Secondary locator                             |
+| Linear UUID             | `linear:uuid:<uuid>`                                                                        | Preferred immutable Linear ID                 |
+| Arbitrary tool          | `<system>:<type>:<opaque-id>`                                                               | Tool-defined canonical form                   |
 
 Subject URIs are hashed before leaving the client:
 
@@ -44,7 +44,7 @@ digest.sha256 = lowercase_hex(HMAC-SHA256(namespace_key, UTF-8(subject_uri)))
     "ts": "2026-12-28T23:00:00Z",
     "session": "<optional opaque session GUID>",
     "relations": [{ "type": "squashed_from", "digest": "<64-hex prior subject>" }],
-    "sealed": "<optional age-armored ciphertext>",
+    "sealed": "<optional base64-encoded binary age ciphertext>",
     "ext": {}
   }
 }
@@ -54,7 +54,7 @@ digest.sha256 = lowercase_hex(HMAC-SHA256(namespace_key, UTF-8(subject_uri)))
 - `predicate.ts`: signer-asserted RFC3339 UTC timestamp (required). Servers also record a witnessed `ingestedAt` timestamp.
 - `predicate.session`: optional opaque session GUID (omitted when `--seal` is active).
 - `predicate.relations`: optional list of typed predecessor links (`amended_from`, `rebased_from`, `cherry_picked_from`, `squashed_from`). Supports N-to-1 rewrites (such as squash merges). **Servers do not traverse `relations`.** Clients traverse `relations` only within the same verified signer (or explicitly trusted countersigners) with bounded depth and cycle detection.
-- `predicate.sealed`: optional ASCII-armored `age` ciphertext for personal/single-owner confidentiality. The encrypted JSON MUST include `"subject": "<primary 64-hex>"` so verifiers reject ciphertext transplanted onto another statement. Native `age` X25519 keys are recommended over SSH recipients to avoid recipient key-tag leakage.
+- `predicate.sealed`: optional base64-encoded binary `age` ciphertext for personal/single-owner confidentiality. The encrypted JSON MUST include `"subject": "<primary 64-hex>"` so verifiers reject ciphertext transplanted onto another statement. Native `age` X25519 keys are recommended over SSH recipients to avoid recipient key-tag leakage and support ECDSA/1Password signing setups.
 - `predicate.ext`: optional opt-in public metadata (e.g., `agent`, `model`).
 
 ## 3. DSSE Envelope & Signing
@@ -91,6 +91,6 @@ The in-toto Statement is serialized as canonical UTF-8 JSON (lexicographically s
 - `GET /api/v1/log/entries/:id` — Fetch one immutable DSSE entry by full 64-hex ID or unambiguous 12+ hex prefix (`409` if ambiguous; R2 fallback requires full 64-hex; `Cache-Control: public, max-age=31536000, immutable`).
 - `POST /api/v1/index/retrieve` — Exact-match direct lookup only (no server-side graph traversal, no `signer` listing, rejects empty `{}`):
   - `{ "hashes": ["..."] }` (up to 100 64-hex digests) → `{ "results": { "<hash>": [entry, ...] } }`
-  - `{ "session": "<exact-or-prefix>", "limit"?: 50 }` → `{ "entries": [entry, ...] }`
+  - `{ "session": "<exact, prefix, or suffix (>=8 chars, no wildcards)>", "limit"?: 50 }` → `{ "entries": [entry, ...] }`
 - `GET /api/v1/log/recent` — Disabled in production (`404`); enabled only when `DEBUG_FEED=1` in dev.
 - `GET /` — Minimal lookup-only web UI (hashes lookup inputs client-side with WebCrypto SHA-256).
