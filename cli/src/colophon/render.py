@@ -205,6 +205,21 @@ def render_doctor(info: dict[str, Any]) -> None:
     elif info.get("key_policy_ok") is True:
         tbl.add_row("key policy", "[green]CNSA 2.0 floor ok[/green]")
 
+    seal_pub = info.get("seal_public_key")
+    seal_path = info.get("seal_key_path")
+    if seal_pub:
+        tbl.add_row("seal key", f"[green]{seal_pub[:24]}…[/green] [dim]({seal_path})[/dim]")
+    elif info.get("needs_seal_key"):
+        tbl.add_row(
+            "seal key",
+            "[yellow]missing[/yellow] [dim](agent/1Password SSH keys cannot decrypt age)[/dim]",
+        )
+    else:
+        tbl.add_row("seal key", "[dim]using on-disk SSH key (optional: colo keys init)[/dim]")
+
+    rcpt_count = info.get("recipients_count", 0)
+    tbl.add_row("recipients", f"{rcpt_count} active [dim](colo keys list)[/dim]")
+
     console.print(
         Panel(
             tbl, title="[bold]colo doctor[/bold]", title_align="left", border_style="bright_black"
