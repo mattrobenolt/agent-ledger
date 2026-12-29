@@ -16,7 +16,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
+from click.testing import CliRunner
 
+from colophon import __version__
+from colophon.cli import main as cli_main
 from colophon.enrich import normalize_entry
 from colophon.seal import seal_json
 from colophon.server import make_server
@@ -180,6 +183,12 @@ def harness(tmp_path: Path) -> Harness:
     h.run(["git", "config", "commit.gpgsign", "false"], agent=False)
     h.run(["git", "remote", "add", "origin", "git@github.com:acme/widgets.git"], agent=False)
     return h
+
+
+def test_cli_version_flag() -> None:
+    result = CliRunner().invoke(cli_main, ["--version"])
+    assert result.exit_code == 0
+    assert __version__ in result.output
 
 
 def test_human_commit_is_not_recorded(harness: Harness) -> None:
