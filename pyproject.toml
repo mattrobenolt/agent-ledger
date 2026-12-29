@@ -9,7 +9,10 @@ description = "Public, blind-indexed, DSSE / in-toto v1 attribution ledger for A
 readme = "README.md"
 requires-python = ">=3.15"
 authors = [{ name = "Matt Robenolt", email = "m@robenolt.com" }]
-dependencies = []
+dependencies = [
+    "click>=8.5.1",
+    "pyrage>=1.4.0",
+]
 
 [project.scripts]
 colo = "colophon.cli:main"
@@ -48,6 +51,8 @@ ignore = [
     "PLR0912",# command handlers dispatch on input shape
     "PLR0913",# builders/recorders take keyword-only protocol fields
     "PLR0915",# CLI parser and handler setup is long by nature
+    "FBT001", # click flags generate boolean positional args
+    "PLR0917",# click commands pass options as positional args
     "C901",   # CLI and HTTP handlers are branchy by nature
 ]
 
@@ -63,6 +68,7 @@ indent-style = "space"
 
 [tool.ty.environment]
 python-version = "3.15"
+extra-paths = ["typings"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

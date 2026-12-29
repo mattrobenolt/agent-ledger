@@ -82,6 +82,7 @@ class LedgerDB:
         self._init_schema()
 
     def _init_schema(self) -> None:
+        self.conn.execute("PRAGMA busy_timeout = 5000")
         # If an older pre-opaque entries table exists, drop and recreate (local cache only).
         cols = {row["name"] for row in self.conn.execute("PRAGMA table_info(entries)").fetchall()}
         if cols and "signer" not in cols:

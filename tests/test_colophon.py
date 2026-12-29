@@ -240,10 +240,15 @@ def test_agent_commit_amend_blame_and_local_enrichment(harness: Harness) -> None
     assert len(who2) >= 1
     assert who2[0]["session"] == SESSION_ID
 
-    blame = json.loads(harness.run(["colo", "blame", "app.txt", "--json"]).stdout)
+    blame = json.loads(harness.run(["colo", "git", "blame", "app.txt", "--json"]).stdout)
     assert len(blame) == 2
     assert blame[0]["agent"] is None
     assert blame[1]["agent"]["session"] == SESSION_ID
+
+    log_out = json.loads(harness.run(["colo", "git", "log", "-n", "5", "--json"]).stdout)
+    assert len(log_out) == 2
+    assert log_out[0]["agent"]["session"] == SESSION_ID
+    assert log_out[1]["agent"] is None
 
 
 def test_rebase_preserves_attribution_via_patch_id(harness: Harness) -> None:
@@ -368,7 +373,7 @@ def test_multi_machine_dsse_sync_and_remote_lookup(harness: Harness) -> None:
 
         blame_b = json.loads(
             harness.run(
-                ["colo", "blame", "code.py", "--remote", remote_url, "--json"],
+                ["colo", "git", "blame", "code.py", "--remote", remote_url, "--json"],
                 agent=False,
                 extra={"COLOPHON_DB": str(machine_b_db)},
             ).stdout
