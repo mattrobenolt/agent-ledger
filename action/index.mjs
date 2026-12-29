@@ -106,19 +106,26 @@ async function ghApi(path, init = {}) {
   return res.json();
 }
 
-async function verifyEntries(entries, authorLogin) {
+async function verifyEntries(entries, expectedHashes, authorLogin) {
+  const expected = new Set(expectedHashes);
   const authorKeys = authorLogin ? await fetchGithubKeys(authorLogin) : new Set();
+  let bestUnverified = null;
+  let validClaims = 0;
+
   for (const item of entries || []) {
     const env = item?.envelope;
     if (!env) continue;
     const res = await verifyDsseEnvelope(env);
     if (!res.ok) continue;
+    if (!res.hashes.some((h) => expected.has(h))) continue;
+
+    validClaims += 1;
     const pubkey = env.signatures?.[0]?.keyid || '';
     const normKey = normalizeKeyLine(pubkey) || '';
-    const keyMatch = Boolean(normKey && authorKeys.has(normKey));
+    const keyMatch = Boolean(authorLogin && normKey && authorKeys.has(normKey));
     const pred = res.statement.predicate || {};
     const ext = pred.ext && typeof pred.ext === 'object' ? pred.ext : {};
-    return {
+    const record = {
       verified: keyMatch,
       sigValid: true,
       id: res.id,
@@ -127,9 +134,19 @@ async function verifyEntries(entries, authorLogin) {
       sealed: Boolean(pred.sealed),
       agent: ext.agent || null,
       model: ext.model || null,
+      claims: validClaims,
     };
+    if (keyMatch) {
+      return record;
+    }
+    if (!bestUnverified) {
+      bestUnverified = record;
+    }
   }
-  return null;
+  if (bestUnverified) {
+    bestUnverified.claims = validClaims;
+  }
+  return bestUnverified;
 }
 
 function formatActor(v) {
@@ -184,7 +201,7 @@ async function main() {
     }
     for (const c of commits) {
       const sha = c.sha;
-      const cAuthor = c.author?.login || author;
+      const cAuthor = c.author?.login || '';
       targets.push({
         label: `\`${sha.slice(0, 8)}\` ${(c.commit?.message || '').split('\n')[0].slice(0, 60)}`,
         author: cAuthor,
@@ -211,7 +228,7 @@ async function main() {
 
   for (const t of targets) {
     const matchedEntries = t.hashes.flatMap((h) => results[h] || []);
-    const v = await verifyEntries(matchedEntries, t.author);
+    const v = await verifyEntries(matchedEntries, t.hashes, t.author);
     if (v?.verified) {
       anyAttested = true;
       if (t.isCommit) verifiedCommits += 1;
@@ -219,10 +236,12 @@ async function main() {
     const status = v
       ? v.verified
         ? `✓ Verified (@${t.author})`
-        : '⚠ Signed (key mismatch)'
+        : t.author
+          ? '⚠ Signed (key mismatch)'
+          : '⚠ Signed (no GitHub author)'
       : '— Unattested';
     rows.push(
-      `| ${t.label} | ${status} | ${formatActor(v)} | ${v ? `\`${v.id.slice(0, 10)}\`` : '—'} |`,
+      `| ${t.label} | ${status} | ${formatActor(v)} | ${v ? `\`${v.id.slice(0, 12)}\`` : '—'} |`,
     );
   }
 

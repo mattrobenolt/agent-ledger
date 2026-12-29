@@ -34,7 +34,12 @@ from .core.seal import (
     resolve_recipients,
 )
 from .core.server import make_server
-from .core.signing import read_pubkey_line, resolve_signing_key, ssh_pubkey_fingerprint
+from .core.signing import (
+    check_key_policy,
+    read_pubkey_line,
+    resolve_signing_key,
+    ssh_pubkey_fingerprint,
+)
 from .core.spec import decode_statement, subject_hash
 from .core.sync import (
     default_remote_url,
@@ -801,13 +806,7 @@ def doctor(as_json: bool) -> None:
         try:
             pubkey = read_pubkey_line(key_path)
             fp = ssh_pubkey_fingerprint(pubkey)
-            ktype = pubkey.split()[0]
-            key_policy_ok = ktype in (
-                "ssh-ed25519",
-                "ecdsa-sha2-nistp384",
-                "ecdsa-sha2-nistp521",
-                "ssh-rsa",
-            )
+            key_policy_ok, _ = check_key_policy(pubkey)
         except Exception as exc:
             debug(f"doctor key check failed: {exc}")
 

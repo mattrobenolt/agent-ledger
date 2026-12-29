@@ -1,0 +1,14 @@
+# Drop-in Lazygit customCommands for Colophon.
+# Merge into ~/.config/lazygit/config.yml (or ~/Library/Application Support/lazygit/config.yml).
+
+customCommands:
+  - key: 'C'
+    context: 'commits'
+    description: 'Show Colophon provenance for commit'
+    command: 'colo git show {{.SelectedLocalCommit.Sha}}'
+    output: popup
+  - key: 'O'
+    context: 'commits'
+    description: 'Resume originating agent session (colo open)'
+    command: 'colo open {{.SelectedLocalCommit.Sha}}'
+    output: terminal

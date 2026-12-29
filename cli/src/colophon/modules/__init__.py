@@ -11,6 +11,7 @@ from . import claude as claude_mod
 from . import codex as codex_mod
 from . import git as git_mod
 from . import github as github_mod
+from . import linear as linear_mod
 from . import pi as pi_mod
 from . import rex as rex_mod
 
@@ -61,7 +62,7 @@ class RuntimeModule(Protocol):
     def metadata(self, ctx: AgentContext) -> dict[str, Any]: ...
 
 
-ARTIFACT_MODULES: list[ArtifactModule] = [git_mod, github_mod]
+ARTIFACT_MODULES: list[ArtifactModule] = [git_mod, github_mod, linear_mod]
 RUNTIME_MODULES: list[RuntimeModule] = [pi_mod, claude_mod, codex_mod, rex_mod]
 
 

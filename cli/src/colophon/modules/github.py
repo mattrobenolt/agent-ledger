@@ -12,18 +12,20 @@ import tempfile
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
+
+import click
 
 from colophon.core.context import AgentContext, detect_context
+from colophon.core.db import LedgerDB
+from colophon.core.enrich import normalize_entry
 from colophon.core.record import record_attestation
 from colophon.core.spec import subject_hash
-from colophon.core.sync import default_remote_url
+from colophon.core.sync import default_remote_url, remote_lookup
 from colophon.core.util import debug, find_real_binary, pythonpath_export, runtime_path_export
+from colophon.render import render_gh_list
 
 from .git import git_commit_uri
-
-if TYPE_CHECKING:
-    import click
 
 _GITHUB_URL_RE = re.compile(
     r"https?://github\.com/(?P<owner>[^/\s]+)/(?P<repo>[^/\s]+)/(?P<kind>issues|pull)/(?P<number>\d+)(?:#(?P<fragment>[^\s]+))?"
@@ -44,7 +46,6 @@ TRACKED_PAIRS = frozenset(
 
 name: str = "github"
 local_key: str = "github"
-cli_group: click.Group | None = None
 
 
 def parse_github_url(text: str) -> dict[str, str] | None:
@@ -537,6 +538,156 @@ case "${{_w1}}:${{_w2}}" in
     ;;
 esac
 """
+
+
+def _batch_resolve_github_items(
+    kind: str,
+    raw_items: list[dict[str, Any]],
+    remote: str | None,
+) -> list[dict[str, Any]]:
+    """Batch-resolve Colophon provenance for a list of GitHub PRs or issues."""
+    item_hashes: list[list[str]] = []
+    for item in raw_items:
+        hashes: list[str] = []
+        nid = str(item.get("id") or "")
+        if nid:
+            hashes.append(subject_hash(f"github:node:{nid}"))
+        parsed = parse_github_url(str(item.get("url") or ""))
+        if parsed:
+            hashes.append(
+                subject_hash(github_subject_uri(kind, parsed["repo"], parsed["external_id"]))
+            )
+        item_hashes.append(hashes)
+
+    resolved: list[dict[str, Any] | None] = [None] * len(raw_items)
+    missing_indices: list[int] = []
+
+    with LedgerDB() as db:
+        for idx, hashes in enumerate(item_hashes):
+            for h in hashes:
+                entries = db.lookup_hash(h)
+                if entries:
+                    resolved[idx] = normalize_entry(entries[0], source="cache")
+                    break
+            if resolved[idx] is None and hashes:
+                missing_indices.append(idx)
+
+        if remote and missing_indices:
+            all_hashes = list({h for idx in missing_indices for h in item_hashes[idx]})[:100]
+            try:
+                res_map = remote_lookup(remote, all_hashes)
+                for idx in missing_indices:
+                    for h in item_hashes[idx]:
+                        entries = res_map.get(h, [])
+                        if entries:
+                            env = entries[0].get("envelope")
+                            if isinstance(env, dict):
+                                db.put_entry(env, synced=True)
+                            resolved[idx] = normalize_entry(entries[0], source="remote")
+                            break
+            except Exception as exc:
+                debug(f"remote gh list lookup failed: {exc}")
+
+    enriched: list[dict[str, Any]] = []
+    for idx, item in enumerate(raw_items):
+        author = item.get("author")
+        login = author.get("login") if isinstance(author, dict) else None
+        enriched.append(
+            {
+                "number": item.get("number"),
+                "state": item.get("state"),
+                "author": login,
+                "title": item.get("title"),
+                "url": item.get("url"),
+                "node_id": item.get("id"),
+                "provenance": resolved[idx],
+            }
+        )
+    return enriched
+
+
+def _run_gh_list(
+    kind: str,
+    *,
+    repo: str | None,
+    state: str,
+    limit: int,
+    remote: str | None,
+    as_json: bool,
+) -> None:
+    real_gh = find_real_binary("gh", exclude_dir=os.environ.get("COLOPHON_SHIM_DIR"))
+    if not real_gh:
+        raise click.ClickException("gh not found on PATH")
+    cmd = [
+        real_gh,
+        kind,
+        "list",
+        "--state",
+        state,
+        "--limit",
+        str(limit),
+        "--json",
+        "number,title,state,author,url,id",
+    ]
+    if repo:
+        cmd.extend(["-R", repo])
+    res = subprocess.run(cmd, capture_output=True, text=True)
+    if res.returncode != 0:
+        sys.stderr.write(res.stderr)
+        raise SystemExit(res.returncode)
+
+    raw_items = json.loads(res.stdout or "[]")
+    remote_url = remote or default_remote_url()
+    enriched = _batch_resolve_github_items(kind, raw_items, remote_url)
+    if as_json:
+        click.echo(json.dumps(enriched, indent=2))
+        return
+    if not enriched:
+        click.echo(f"No {kind}s found.")
+        return
+    render_gh_list(kind, enriched)
+
+
+@click.group("gh")
+def gh_group() -> None:
+    """GitHub views enriched with Colophon provenance."""
+
+
+@gh_group.group("pr")
+def gh_pr_group() -> None:
+    """Pull request commands."""
+
+
+@gh_pr_group.command("list")
+@click.option("-R", "--repo", default=None, help="Repository (owner/repo).")
+@click.option("--state", default="open", show_default=True)
+@click.option("-n", "--limit", default=20, type=int, show_default=True)
+@click.option("--remote", default=None, help="Remote Colophon URL.")
+@click.option("--json", "as_json", is_flag=True)
+def gh_pr_list(repo: str | None, state: str, limit: int, remote: str | None, as_json: bool) -> None:
+    """List pull requests annotated with Colophon agent provenance."""
+    _run_gh_list("pr", repo=repo, state=state, limit=limit, remote=remote, as_json=as_json)
+
+
+@gh_group.group("issue")
+def gh_issue_group() -> None:
+    """Issue commands."""
+
+
+@gh_issue_group.command("list")
+@click.option("-R", "--repo", default=None, help="Repository (owner/repo).")
+@click.option("--state", default="open", show_default=True)
+@click.option("-n", "--limit", default=20, type=int, show_default=True)
+@click.option("--remote", default=None, help="Remote Colophon URL.")
+@click.option("--json", "as_json", is_flag=True)
+def gh_issue_list(
+    repo: str | None, state: str, limit: int, remote: str | None, as_json: bool
+) -> None:
+    """List issues annotated with Colophon agent provenance."""
+    _run_gh_list("issue", repo=repo, state=state, limit=limit, remote=remote, as_json=as_json)
+
+
+cli_group: click.Group | None = gh_group
 
 
 if __name__ == "__main__":

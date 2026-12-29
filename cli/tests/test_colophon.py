@@ -24,7 +24,12 @@ from colophon.core.enrich import normalize_entry
 from colophon.core.models import InTotoDigest
 from colophon.core.seal import seal_json
 from colophon.core.server import make_server
-from colophon.core.signing import read_pubkey_line, sign_statement, ssh_pubkey_fingerprint
+from colophon.core.signing import (
+    check_key_policy,
+    read_pubkey_line,
+    sign_statement,
+    ssh_pubkey_fingerprint,
+)
 from colophon.core.spec import build_statement, subject_hash
 
 SESSION_ID = "01a2bed0-17d6-73af-a989-4ce2a8ed5504"
@@ -63,7 +68,17 @@ elif args[:2] == ["pr", "create"]:
 elif args[:2] == ["issue", "comment"]:
     print("https://github.com/acme/widgets/issues/42#issuecomment-123456")
 elif args[:2] == ["pr", "list"]:
-    print("#99\\tFix widget")
+    if "--json" in args:
+        print(json.dumps([{{
+            "number": 99,
+            "id": "PR_kwDO_test99",
+            "url": "https://github.com/acme/widgets/pull/99",
+            "title": "Add feature",
+            "state": "OPEN",
+            "author": {{"login": "mattrobenolt"}},
+        }}]))
+    else:
+        print("#99\\tFix widget")
 elif args[:2] == ["pr", "merge"]:
     print("Squashed and merged pull request #99")
 elif args[:2] == ["pr", "review"]:
@@ -708,8 +723,15 @@ def test_council_security_invariants(harness: Harness) -> None:
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
 
     try:
-        # 1. Empty {} and {signer} queries on /api/v1/index/retrieve must return 400.
-        for bad_body in ({}, {"signer": harness.signer_fp}, {"hashes": []}):
+        # 1. Empty {}, {signer}, wildcard, and short session queries must return 400.
+        for bad_body in (
+            {},
+            {"signer": harness.signer_fp},
+            {"hashes": []},
+            {"session": "%"},
+            {"session": "short"},
+            {"session": "01a2bed0_%"},
+        ):
             req = urllib.request.Request(
                 f"{remote_url}/api/v1/index/retrieve",
                 data=json.dumps(bad_body).encode("utf-8"),
@@ -852,3 +874,40 @@ def test_multi_recipient_age_sealing_and_keygen(harness: Harness) -> None:
         ).stdout
     )
     assert who_cfg[0]["ext"] == {"agent": "pi", "model": "gemini-4-neon"}
+
+
+def test_key_policy_linear_module_and_gh_pr_list(harness: Harness, tmp_path: Path) -> None:
+    # 1. CNSA 2.0 key policy check enforces RSA >= 3072 and rejects P-256.
+    for key_type, bits, expected_ok in [
+        ("ed25519", None, True),
+        ("ecdsa", 384, True),
+        ("ecdsa", 256, False),
+        ("rsa", 2048, False),
+        ("rsa", 3072, True),
+    ]:
+        kp = tmp_path / f"policy_{key_type}_{bits}"
+        cmd = ["ssh-keygen", "-t", key_type, "-N", "", "-f", str(kp), "-q"]
+        if bits:
+            cmd.extend(["-b", str(bits)])
+        subprocess.run(cmd, check=True)
+        pub = read_pubkey_line(kp)
+        ok, _ = check_key_policy(pub)
+        assert ok is expected_ok, f"{key_type}-{bits} expected {expected_ok}"
+
+    # 2. Linear URL resolves to the same blind digest as linear:issue:<KEY>.
+    harness.run(["colo", "attest", "linear:issue:ENG-77"], agent=True)
+    who_lin_url = json.loads(
+        harness.run(
+            ["colo", "who", "https://linear.app/acme/issue/ENG-77/fix-flaky-ci", "--json"],
+            agent=False,
+        ).stdout
+    )
+    assert len(who_lin_url) == 1
+    assert who_lin_url[0]["session"] == SESSION_ID
+
+    # 3. colo gh pr list annotates PRs with verified provenance.
+    harness.run(["gh", "pr", "create", "-t", "Add feature", "-b", "Body"], agent=True)
+    gh_list = json.loads(harness.run(["colo", "gh", "pr", "list", "--json"], agent=False).stdout)
+    assert len(gh_list) == 1
+    assert gh_list[0]["number"] == 99
+    assert gh_list[0]["provenance"]["session"] == SESSION_ID

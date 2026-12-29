@@ -7,6 +7,7 @@ import contextlib
 import hashlib
 import os
 import shutil
+import struct
 import subprocess
 import tempfile
 from pathlib import Path
@@ -125,6 +126,40 @@ def read_pubkey_line(signing_key: Path | str) -> str:
     if len(parts) < 2:
         raise ValueError(f"Invalid SSH public key: {raw!r}")
     return f"{parts[0]} {parts[1]}"
+
+
+def _read_ssh_string(buf: bytes, offset: int) -> tuple[bytes, int]:
+    if offset + 4 > len(buf):
+        raise ValueError("Truncated SSH key blob")
+    (length,) = struct.unpack(">I", buf[offset : offset + 4])
+    end = offset + 4 + length
+    if end > len(buf):
+        raise ValueError("Truncated SSH key string")
+    return buf[offset + 4 : end], end
+
+
+def check_key_policy(pubkey_line: str) -> tuple[bool, str]:
+    """Check whether an SSH public key meets Colophon's CNSA 2.0-aligned algorithm floor."""
+    parts = pubkey_line.strip().split()
+    if len(parts) < 2:
+        return False, "invalid SSH public key"
+    ktype = parts[0]
+    if ktype in ("ssh-ed25519", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521"):
+        return True, ktype
+    if ktype == "ssh-rsa":
+        try:
+            blob = base64.b64decode(parts[1])
+            _, off = _read_ssh_string(blob, 0)  # key type
+            _, off = _read_ssh_string(blob, off)  # e
+            n_bytes, _ = _read_ssh_string(blob, off)  # n (mpint)
+        except Exception as exc:
+            return False, f"invalid ssh-rsa key ({exc})"
+        n_unsigned = n_bytes.lstrip(b"\x00")
+        bits = len(n_unsigned) * 8
+        if len(n_unsigned) < 384:
+            return False, f"ssh-rsa {bits}-bit (< 3072-bit minimum)"
+        return True, f"ssh-rsa {bits}-bit"
+    return False, f"disallowed algorithm: {ktype}"
 
 
 def ssh_pubkey_fingerprint(pubkey_line: str) -> str:

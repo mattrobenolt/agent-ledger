@@ -86,6 +86,12 @@ def render_who(target: str, records: list[dict[str, Any]]) -> None:
                 f"{gh_meta['repo']}#{gh_meta['number']} [bold]{gh_meta.get('state')}[/bold] "
                 f"@{auth}{v_str} — {gh_meta.get('title')}",
             )
+        lin_meta = local.get("linear")
+        if isinstance(lin_meta, dict):
+            ident = lin_meta.get("identifier") or lin_meta.get("uuid") or "?"
+            state = f" [bold]{lin_meta['state']}[/bold]" if lin_meta.get("state") else ""
+            title_part = f" — {lin_meta['title']}" if lin_meta.get("title") else ""
+            tbl.add_row("linear", f"{ident}{state}{title_part}")
         for rel in r.get("related") or []:
             rsid = short_session(str(rel.get("session") or ""))
             tbl.add_row(
@@ -181,6 +187,46 @@ def render_git_blame(
         line.append(f"{lineno:>4}) ", style="dim")
         line.append(text)
         console.print(line)
+
+
+def render_gh_list(
+    kind: str,
+    items: list[dict[str, Any]],
+) -> None:
+    tbl = Table(box=None, padding=(0, 1), show_header=True, header_style="dim")
+    tbl.add_column("#", style="yellow", justify="right", no_wrap=True)
+    tbl.add_column("state", style="dim", no_wrap=True)
+    tbl.add_column("provenance", no_wrap=True)
+    tbl.add_column("author", style="dim", no_wrap=True)
+    tbl.add_column("title")
+
+    for item in items:
+        rec = item.get("provenance")
+        if isinstance(rec, dict):
+            unsealed = (rec.get("local") or {}).get("unsealed") or {}
+            ext = rec.get("ext") or {}
+            agent = unsealed.get("agent") or ext.get("agent")
+            model = unsealed.get("model") or ext.get("model")
+            sid = str(rec.get("session") or "")
+            if agent and model:
+                short_model = str(model).rsplit("/", 1)[-1]
+                badge = f"[green]✓ {agent} · {short_model}[/green]"
+            elif sid:
+                color = _session_color(sid)
+                badge = f"[{color}]✓ agent:{short_session(sid)}[/{color}]"
+            else:
+                badge = "[green]✓ agent-authored[/green]"
+        else:
+            badge = "[dim][-][/dim]"
+        tbl.add_row(
+            f"#{item['number']}",
+            str(item.get("state") or kind),
+            badge,
+            f"@{item.get('author') or '?'}",
+            str(item.get("title") or ""),
+        )
+
+    console.print(tbl)
 
 
 def render_doctor(info: dict[str, Any]) -> None:

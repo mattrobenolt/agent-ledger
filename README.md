@@ -126,10 +126,12 @@ colo who mattrobenolt/colophon#3 --raw      # raw DSSE envelope + decoded statem
 colo open HEAD --dry-run
 colo open mattrobenolt/colophon#3
 
-# Enriched git views (leaves real git log/blame untouched)
+# Enriched git and GitHub views (leaves real git/gh untouched)
 colo git log -n 15
 colo git blame cli/src/colophon/cli.py -L 1,25
 colo git show HEAD
+colo gh pr list
+colo gh issue list
 
 # Inspect a 12+ char entry ID, verify against GitHub keys, or list a session
 colo inspect d370e000ec39 --public
@@ -161,6 +163,7 @@ Settings live in `~/.config/colophon/config.toml` (managed via `colo config set 
 - **pi extension** (`.pi/extensions/colophon.ts`): exports `COLOPHON_AGENT`/`COLOPHON_SESSION_ID`, injects shims, attests `github_pr`/`github_issue`/`github_review` writes, and passively annotates `gh`/`git` and GitHub-tool read results with `[colophon]` provenance and local `.jsonl` transcript links.
 - **Claude Code plugin** (`extensions/claude/`): `SessionStart` + `PostToolUse` hooks and `SKILL.md`.
 - **Codex wrapper** (`extensions/codex/`): `codex-colo` launcher and `AGENTS.md` snippet.
+- **Neovim & Lazygit** (`extensions/neovim/`, `extensions/lazygit/`): inline blame virtual text, `:ColophonOpen`, and commit popup/resume bindings.
 
 ## Protocol and security
 
