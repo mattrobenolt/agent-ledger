@@ -6,7 +6,8 @@
   "permissions": ["storage"],
   "host_permissions": [
     "https://colophon.m-a8f.workers.dev/*",
-    "https://github.com/*"
+    "https://github.com/*",
+    "https://api.github.com/*"
   ],
   "background": {
     "service_worker": "background.js",

@@ -114,6 +114,34 @@ async function getGithubKeys(author) {
           // Ignore malformed lines from upstream.
         }
       }
+      // Also check dedicated GitHub SSH signing keys (best-effort).
+      try {
+        const sRes = await fetch(
+          `https://api.github.com/users/${encodeURIComponent(login)}/ssh_signing_keys`,
+          {
+            credentials: "omit",
+            cache: "no-store",
+            headers: { Accept: "application/vnd.github+json" },
+          },
+        );
+        if (sRes.ok) {
+          const items = await sRes.json();
+          if (Array.isArray(items)) {
+            for (const item of items) {
+              if (item && typeof item.key === "string") {
+                try {
+                  const parsed = parseSshPubkeyLine(item.key);
+                  keys.add(`${parsed.keyType} ${bytesToBase64(parsed.blob)}`);
+                } catch {
+                  // Ignore malformed key entries.
+                }
+              }
+            }
+          }
+        }
+      } catch {
+        // Non-fatal: auth keys from .keys already populated.
+      }
       githubKeysCache.set(cacheKey, {
         expiresAt: Date.now() + GITHUB_KEYS_TTL_MS,
         keys,

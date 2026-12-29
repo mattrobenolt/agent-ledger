@@ -18,15 +18,14 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 1px 8px;
+  padding: 0 7px;
   border-radius: 999px;
   border: 1px solid var(--borderColor-success-muted, rgba(74, 194, 107, 0.4));
   background-color: var(--bgColor-success-muted, rgba(74, 194, 107, 0.12));
-  color: var(--fgColor-success, #1a7f37);
-  font-size: 11px;
-  font-weight: 600;
+  color: var(--fgColor-success, #3fb950);
+  font-size: 12px;
+  font-weight: 500;
   line-height: 18px;
-  letter-spacing: 0.01em;
   vertical-align: middle;
   cursor: default;
   user-select: none;
@@ -58,36 +57,32 @@
 }
 
 .colophon-tooltip {
-  position: absolute;
-  top: calc(100% + 6px);
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 1000;
+  position: fixed;
+  z-index: 2147483647;
   display: flex;
   flex-direction: column;
   gap: 3px;
-  min-width: 280px;
-  max-width: 380px;
+  min-width: 260px;
+  max-width: 360px;
   padding: 8px 10px;
   border-radius: 6px;
   border: 1px solid #444c56;
-  background-color: #24292f;
+  background-color: #161b22;
   color: #f0f6fc;
-  box-shadow: 0 8px 24px rgba(31, 35, 40, 0.32);
+  box-shadow: 0 8px 24px rgba(1, 4, 9, 0.55);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
   font-size: 11px;
   font-weight: 400;
   line-height: 1.45;
-  letter-spacing: 0;
   text-align: left;
   white-space: normal;
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
-  transition: opacity 0.12s ease, visibility 0.12s ease;
+  transition: opacity 0.1s ease;
 }
 
-.colophon-badge:hover .colophon-tooltip,
-.colophon-badge:focus-visible .colophon-tooltip {
+.colophon-tooltip--visible {
   opacity: 1;
   visibility: visible;
 }

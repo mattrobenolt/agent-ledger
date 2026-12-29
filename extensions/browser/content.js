@@ -436,6 +436,9 @@
     const links = document.querySelectorAll('a[href*="/commit/"]');
 
     for (const link of links) {
+      // Never inject badges onto inline commit links inside markdown prose or code blocks.
+      if (link.closest(".markdown-body, .comment-body, pre, code")) continue;
+
       const href = link.getAttribute("href") || "";
       const match = href.match(
         /^(?:https?:\/\/github\.com)?\/([^/]+)\/([^/]+)\/commit\/([0-9a-f]{40}|[0-9a-f]{64})(?:[/?#]|$)/i,
@@ -678,6 +681,43 @@
     tooltip.appendChild(row);
   }
 
+  let floatingTooltip = null;
+
+  function ensureFloatingTooltip() {
+    if (floatingTooltip && floatingTooltip.isConnected) return floatingTooltip;
+    floatingTooltip = document.createElement("div");
+    floatingTooltip.id = "colophon-floating-tooltip";
+    floatingTooltip.className = "colophon-tooltip";
+    floatingTooltip.setAttribute("role", "tooltip");
+    document.body.appendChild(floatingTooltip);
+    return floatingTooltip;
+  }
+
+  function showTooltip(badge, rows) {
+    const tip = ensureFloatingTooltip();
+    tip.textContent = "";
+    for (const [k, v] of rows) {
+      appendTooltipRow(tip, k, v);
+    }
+    tip.classList.add("colophon-tooltip--visible");
+    const rect = badge.getBoundingClientRect();
+    const tipRect = tip.getBoundingClientRect();
+    let left = rect.left + rect.width / 2 - tipRect.width / 2;
+    left = Math.max(8, Math.min(left, window.innerWidth - tipRect.width - 8));
+    let top = rect.bottom + 6;
+    if (top + tipRect.height > window.innerHeight - 8) {
+      top = Math.max(8, rect.top - tipRect.height - 6);
+    }
+    tip.style.left = `${Math.round(left)}px`;
+    tip.style.top = `${Math.round(top)}px`;
+  }
+
+  function hideTooltip() {
+    if (floatingTooltip) {
+      floatingTooltip.classList.remove("colophon-tooltip--visible");
+    }
+  }
+
   function createBadge(entry, author) {
     const verified = entry.keyMatch === true;
     const badge = document.createElement("span");
@@ -689,23 +729,25 @@
 
     const label = document.createElement("span");
     label.className = "colophon-badge__label";
-    label.textContent = verified ? "✓ Agent-authored" : "Agent-authored (unverified key)";
+    label.textContent = verified ? "✓ Agent-authored" : "Agent-authored";
     badge.appendChild(label);
 
     const ts = entry.ts || entry.ingestedAt || "unknown";
     const signer = entry.signer || "unknown";
     const sealed = entry.sealed ? "yes (age)" : "no";
     const keyText = keyStatusText(entry, author);
+    const rows = [
+      ["entry", (entry.id || "unknown").slice(0, 16) + "…"],
+      ["timestamp", ts],
+      ["signer", signer],
+      ["sealed", sealed],
+      ["key", keyText],
+    ];
 
-    const tooltip = document.createElement("span");
-    tooltip.className = "colophon-tooltip";
-    tooltip.setAttribute("role", "tooltip");
-    appendTooltipRow(tooltip, "entry", entry.id || "unknown");
-    appendTooltipRow(tooltip, "timestamp", ts);
-    appendTooltipRow(tooltip, "signer", signer);
-    appendTooltipRow(tooltip, "sealed", sealed);
-    appendTooltipRow(tooltip, "key", keyText);
-    badge.appendChild(tooltip);
+    badge.addEventListener("mouseenter", () => showTooltip(badge, rows));
+    badge.addEventListener("mouseleave", hideTooltip);
+    badge.addEventListener("focus", () => showTooltip(badge, rows));
+    badge.addEventListener("blur", hideTooltip);
 
     badge.setAttribute(
       "aria-label",
