@@ -28,15 +28,26 @@ def is_hash64(value: str) -> bool:
     return bool(_HEX64_RE.match(value))
 
 
-def canonical_json(obj: Any) -> bytes:
+def canonical_json(obj: object) -> bytes:
     """Deterministic UTF-8 JSON encoding."""
-    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode(
+        "utf-8"
+    )
 
 
 def dsse_pae(payload_type: str, payload_bytes: bytes) -> bytes:
     """DSSE Pre-Authentication Encoding (PAE)."""
     pt = payload_type.encode("utf-8")
-    return b"DSSEv1 " + str(len(pt)).encode("ascii") + b" " + pt + b" " + str(len(payload_bytes)).encode("ascii") + b" " + payload_bytes
+    return (
+        b"DSSEv1 "
+        + str(len(pt)).encode("ascii")
+        + b" "
+        + pt
+        + b" "
+        + str(len(payload_bytes)).encode("ascii")
+        + b" "
+        + payload_bytes
+    )
 
 
 def entry_id(dsse_envelope: dict[str, Any]) -> str:

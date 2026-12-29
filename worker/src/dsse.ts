@@ -3,7 +3,7 @@
  */
 
 import { verifyPrincipalOwnsPubkey, type KeyCache } from "./keys.ts";
-import { canonicalJson, sha256Hex, verifySshSig } from "./sshsig.ts";
+import { base64ToBytes, canonicalJson, sha256Hex, verifySshSig } from "./sshsig.ts";
 
 export const IN_TOTO_STATEMENT_TYPE = "https://in-toto.io/Statement/v1";
 export const IN_TOTO_PAYLOAD_TYPE = "application/vnd.in-toto+json";
@@ -47,16 +47,6 @@ export interface InTotoStatement {
 }
 
 const HEX64 = /^[0-9a-f]{64}$/;
-
-function base64ToBytes(b64: string): Uint8Array {
-  const clean = b64.replace(/\s+/g, "");
-  const bin = atob(clean);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) {
-    out[i] = bin.charCodeAt(i);
-  }
-  return out;
-}
 
 export function dssePae(payloadType: string, payloadBytes: Uint8Array): Uint8Array {
   const enc = new TextEncoder();

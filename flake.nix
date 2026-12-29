@@ -38,10 +38,18 @@
               just
               nodejs
               openssh
-              python3
+              python315
+              ruff
               sqlite
+              ty
+              uv
               wrangler
             ];
+
+            env = {
+              UV_PYTHON = "${pkgs.python315}/bin/python3";
+              UV_PYTHON_DOWNLOADS = "never";
+            };
           };
         };
     };

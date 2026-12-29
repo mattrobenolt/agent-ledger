@@ -5,10 +5,10 @@ from __future__ import annotations
 import base64
 import hashlib
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+from pathlib import Path
 from typing import Any
 
 from .spec import (
@@ -20,13 +20,19 @@ from .spec import (
 )
 
 
+def _ssh_keygen() -> str:
+    return _git_config("gpg.ssh.program") or shutil.which("ssh-keygen") or "ssh-keygen"
+
+
 def _git_config(key: str) -> str | None:
     git = shutil.which("git")
     if not git:
         return None
     try:
-        res = subprocess.run([git, "config", "--get", key], capture_output=True, text=True, timeout=3)
-    except (OSError, subprocess.SubprocessError):
+        res = subprocess.run(
+            [git, "config", "--get", key], capture_output=True, text=True, timeout=3
+        )
+    except OSError, subprocess.SubprocessError:
         return None
     return res.stdout.strip() if res.returncode == 0 and res.stdout.strip() else None
 
@@ -104,22 +110,25 @@ def sign_statement(
     """Wrap an in-toto Statement in a DSSE envelope signed with OpenSSH SSHSIG over PAE bytes."""
     key_path = signing_key or resolve_signing_key()
     if not key_path:
-        raise RuntimeError("No SSH signing key found. Set AGENT_LEDGER_SIGNING_KEY or git user.signingkey.")
+        raise RuntimeError(
+            "No SSH signing key found. Set AGENT_LEDGER_SIGNING_KEY or git user.signingkey."
+        )
 
     pubkey = read_pubkey_line(key_path)
     payload_bytes = canonical_json(statement)
     pae = dsse_pae(payload_type, payload_bytes)
 
-    ssh_keygen = _git_config("gpg.ssh.program") or shutil.which("ssh-keygen") or "ssh-keygen"
+    ssh_keygen = _ssh_keygen()
     res = subprocess.run(
         [ssh_keygen, "-Y", "sign", "-f", str(key_path), "-n", SSHSIG_NAMESPACE],
         input=pae,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        capture_output=True,
         timeout=10,
     )
     if res.returncode != 0:
-        raise RuntimeError(f"ssh-keygen -Y sign failed: {res.stderr.decode('utf-8', errors='replace').strip()}")
+        raise RuntimeError(
+            f"ssh-keygen -Y sign failed: {res.stderr.decode('utf-8', errors='replace').strip()}"
+        )
 
     sig_armored = res.stdout.strip()
     return {
@@ -139,29 +148,36 @@ def verify_dsse(envelope: dict[str, Any]) -> bool:
     payload_type = envelope.get("payloadType")
     payload_b64 = envelope.get("payload")
     sigs = envelope.get("signatures")
-    if not isinstance(payload_type, str) or not isinstance(payload_b64, str) or not isinstance(sigs, list) or not sigs:
+    if (
+        not isinstance(payload_type, str)
+        or not isinstance(payload_b64, str)
+        or not isinstance(sigs, list)
+        or not sigs
+    ):
         return False
 
     try:
         payload_bytes = base64.b64decode(payload_b64)
         stmt = decode_statement(envelope)
-    except Exception:
+    except KeyError, TypeError, ValueError:
         return False
 
     principal = str(stmt.get("predicate", {}).get("actor", {}).get("principal") or "principal")
     pae = dsse_pae(payload_type, payload_bytes)
-    ssh_keygen = _git_config("gpg.ssh.program") or shutil.which("ssh-keygen") or "ssh-keygen"
+    ssh_keygen = _ssh_keygen()
 
     for sig_entry in sigs:
+        if not isinstance(sig_entry, dict):
+            continue
         keyid = sig_entry.get("keyid")
         sig_b64 = sig_entry.get("sig")
         if not isinstance(keyid, str) or not isinstance(sig_b64, str):
             continue
         try:
             sig_bytes = base64.b64decode(sig_b64)
-        except Exception:
-            continue
-        if b"BEGIN SSH SIGNATURE" not in sig_bytes:
+        except ValueError:
+            sig_bytes = None
+        if sig_bytes is None or b"BEGIN SSH SIGNATURE" not in sig_bytes:
             continue
 
         with tempfile.TemporaryDirectory() as td:

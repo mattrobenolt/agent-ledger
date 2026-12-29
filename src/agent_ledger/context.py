@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import os
 import socket
+from dataclasses import dataclass
+from pathlib import Path
 
 
 @dataclass(frozen=True)
@@ -31,11 +32,7 @@ def detect_context(env: dict[str, str] | None = None) -> AgentContext | None:
     """Return AgentContext if running inside an agent session, else None."""
     e = env if env is not None else os.environ
 
-    session_id = (
-        e.get("PI_SESSION_ID")
-        or e.get("AGENT_SESSION_ID")
-        or e.get("CLAUDE_SESSION_ID")
-    )
+    session_id = e.get("PI_SESSION_ID") or e.get("AGENT_SESSION_ID") or e.get("CLAUDE_SESSION_ID")
     if not session_id:
         return None
 
@@ -48,7 +45,7 @@ def detect_context(env: dict[str, str] | None = None) -> AgentContext | None:
     session_file = e.get("PI_SESSION_FILE") or e.get("AGENT_SESSION_FILE") or None
     host = socket.gethostname()
     try:
-        cwd = os.getcwd()
+        cwd = str(Path.cwd())
     except OSError:
         cwd = e.get("PWD", "")
 

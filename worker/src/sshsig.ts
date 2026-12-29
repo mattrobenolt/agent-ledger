@@ -61,7 +61,7 @@ function concatBytes(...chunks: Uint8Array[]): Uint8Array {
   return out;
 }
 
-function base64ToBytes(b64: string): Uint8Array {
+export function base64ToBytes(b64: string): Uint8Array {
   const clean = b64.replace(/\s+/g, "");
   const bin = atob(clean);
   const out = new Uint8Array(bin.length);

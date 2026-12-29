@@ -2,23 +2,26 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
 from .context import AgentContext, detect_context
 from .db import LedgerDB
-from .util import find_real_binary, parse_github_url
+from .util import debug, find_real_binary, parse_github_url
 
-TRACKED_PAIRS = frozenset({
-    ("issue", "create"),
-    ("issue", "comment"),
-    ("pr", "create"),
-    ("pr", "comment"),
-    ("pr", "review"),
-})
+TRACKED_PAIRS = frozenset(
+    {
+        ("issue", "create"),
+        ("issue", "comment"),
+        ("pr", "create"),
+        ("pr", "comment"),
+        ("pr", "review"),
+    }
+)
 
 
 def parse_gh_command(argv: list[str]) -> tuple[str | None, str | None]:
@@ -41,7 +44,9 @@ def parse_gh_command(argv: list[str]) -> tuple[str | None, str | None]:
     return words[0], words[1]
 
 
-def extract_flag_value(argv: list[str], long_flag: str, short_flag: str | None = None) -> str | None:
+def extract_flag_value(
+    argv: list[str], long_flag: str, short_flag: str | None = None
+) -> str | None:
     i = 0
     while i < len(argv):
         arg = argv[i]
@@ -64,11 +69,15 @@ def _append_comment(body: str, marker: str) -> str:
     return f"{body}{sep}{marker}"
 
 
+def _write_temp_body(src: str, marker: str) -> str:
+    content = sys.stdin.read() if src == "-" else Path(src).read_text(encoding="utf-8")
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".md", delete=False) as tf:
+        tf.write(_append_comment(content, marker))
+        return tf.name
+
+
 def inject_attribution_comment(argv: list[str], ctx: AgentContext) -> tuple[list[str], list[str]]:
-    """
-    Inject an HTML attribution comment into --body/-b or --body-file/-F if present.
-    Returns (modified_argv, temp_files_to_cleanup).
-    """
+    """Inject an attribution comment into --body/-b or --body-file/-F."""
     if os.environ.get("AGENT_LEDGER_INJECT_COMMENT", "1") == "0":
         return list(argv), []
 
@@ -76,43 +85,26 @@ def inject_attribution_comment(argv: list[str], ctx: AgentContext) -> tuple[list
     out = list(argv)
     temp_files: list[str] = []
 
-    i = 0
-    while i < len(out):
-        arg = out[i]
+    for i, arg in enumerate(out):
         if arg in ("--body", "-b") and i + 1 < len(out):
             out[i + 1] = _append_comment(out[i + 1], marker)
             return out, temp_files
         if arg.startswith("--body="):
-            val = arg.split("=", 1)[1]
-            out[i] = f"--body={_append_comment(val, marker)}"
+            out[i] = f"--body={_append_comment(arg.split('=', 1)[1], marker)}"
             return out, temp_files
         if arg.startswith("-b") and len(arg) > 2:
-            val = arg[2:]
-            out[i] = f"-b{_append_comment(val, marker)}"
+            out[i] = f"-b{_append_comment(arg[2:], marker)}"
             return out, temp_files
         if arg in ("--body-file", "-F") and i + 1 < len(out):
-            src = out[i + 1]
-            content = sys.stdin.read() if src == "-" else Path(src).read_text(encoding="utf-8")
-            tf = tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".md", delete=False)
-            try:
-                tf.write(_append_comment(content, marker))
-            finally:
-                tf.close()
-            temp_files.append(tf.name)
-            out[i + 1] = tf.name
+            path = _write_temp_body(out[i + 1], marker)
+            temp_files.append(path)
+            out[i + 1] = path
             return out, temp_files
         if arg.startswith("--body-file="):
-            src = arg.split("=", 1)[1]
-            content = sys.stdin.read() if src == "-" else Path(src).read_text(encoding="utf-8")
-            tf = tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".md", delete=False)
-            try:
-                tf.write(_append_comment(content, marker))
-            finally:
-                tf.close()
-            temp_files.append(tf.name)
-            out[i] = f"--body-file={tf.name}"
+            path = _write_temp_body(arg.split("=", 1)[1], marker)
+            temp_files.append(path)
+            out[i] = f"--body-file={path}"
             return out, temp_files
-        i += 1
 
     return out, temp_files
 
@@ -136,10 +128,8 @@ def main(argv: list[str] | None = None) -> int:
         proc = subprocess.run([real_gh, *modified_args], stdout=subprocess.PIPE)
     finally:
         for path in temp_files:
-            try:
-                os.unlink(path)
-            except OSError:
-                pass
+            with contextlib.suppress(OSError):
+                Path(path).unlink()
 
     # Always write gh's exact stdout back to the caller.
     if proc.stdout:
@@ -163,8 +153,7 @@ def main(argv: list[str] | None = None) -> int:
                         metadata={"via": f"gh {noun} {verb}"},
                     )
         except Exception as exc:
-            if os.environ.get("AGENT_LEDGER_DEBUG") == "1":
-                sys.stderr.write(f"agent-ledger: gh record failed: {exc}\n")
+            debug(f"gh record failed: {exc}")
 
     return proc.returncode
 

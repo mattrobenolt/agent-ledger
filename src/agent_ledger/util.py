@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import os
-from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
+from pathlib import Path
 
 _GITHUB_REMOTE_RE = re.compile(
     r"^(?:https?://[^/]+/|ssh://(?:[^@]+@)?[^/]+/|git@[^:]+:)(?P<owner>[^/]+)/(?P<repo>[^/]+?)(?:\.git)?/?$"
@@ -15,6 +16,11 @@ _GITHUB_REMOTE_RE = re.compile(
 _GITHUB_URL_RE = re.compile(
     r"https?://github\.com/(?P<owner>[^/\s]+)/(?P<repo>[^/\s]+)/(?P<kind>issues|pull)/(?P<number>\d+)(?:#(?P<fragment>[^\s]+))?"
 )
+
+
+def debug(message: str) -> None:
+    if os.environ.get("AGENT_LEDGER_DEBUG") == "1":
+        sys.stderr.write(f"agent-ledger: {message}\n")
 
 
 def find_real_binary(name: str, *, exclude_dir: str | None = None) -> str | None:
@@ -53,7 +59,7 @@ def parse_github_url(text: str) -> dict[str, str] | None:
         return None
     raw_kind = m.group("kind")
     fragment = m.group("fragment") or ""
-    if fragment.startswith("issuecomment-") or fragment.startswith("discussion_r"):
+    if fragment.startswith(("issuecomment-", "discussion_r")):
         kind = "comment"
         ext_id = f"#{m.group('number')}:{fragment}"
     elif fragment.startswith("pullrequestreview-"):
@@ -72,6 +78,10 @@ def parse_github_url(text: str) -> dict[str, str] | None:
     }
 
 
+def _git_cmd(real_git: str, git_dir: str | None, *args: str) -> list[str]:
+    return [real_git, *(["--git-dir", git_dir] if git_dir else []), *args]
+
+
 def git_output(
     real_git: str,
     args: list[str],
@@ -79,20 +89,15 @@ def git_output(
     cwd: str | None = None,
     git_dir: str | None = None,
 ) -> str | None:
-    cmd = [real_git]
-    if git_dir:
-        cmd.extend(["--git-dir", git_dir])
-    cmd.extend(args)
     try:
         res = subprocess.run(
-            cmd,
+            _git_cmd(real_git, git_dir, *args),
             cwd=cwd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
+            capture_output=True,
             text=True,
             timeout=5,
         )
-    except (OSError, subprocess.SubprocessError):
+    except OSError, subprocess.SubprocessError:
         return None
     if res.returncode != 0:
         return None
@@ -106,38 +111,30 @@ def git_repo_identity(real_git: str, *, cwd: str | None = None, git_dir: str | N
     top = git_output(real_git, ["rev-parse", "--show-toplevel"], cwd=cwd, git_dir=git_dir)
     if top:
         return top
-    return cwd or os.getcwd()
+    return cwd or str(Path.cwd())
 
 
-def git_patch_id(real_git: str, sha: str, *, cwd: str | None = None, git_dir: str | None = None) -> str | None:
-    cmd_show = [real_git]
-    if git_dir:
-        cmd_show.extend(["--git-dir", git_dir])
-    cmd_show.extend(["show", "--format=", sha])
-
-    cmd_pid = [real_git, "patch-id", "--stable"]
+def git_patch_id(
+    real_git: str, sha: str, *, cwd: str | None = None, git_dir: str | None = None
+) -> str | None:
     try:
         show = subprocess.run(
-            cmd_show,
+            _git_cmd(real_git, git_dir, "show", "--format=", sha),
             cwd=cwd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
+            capture_output=True,
             timeout=5,
         )
         if show.returncode != 0 or not show.stdout:
             return None
         pid = subprocess.run(
-            cmd_pid,
+            [real_git, "patch-id", "--stable"],
             input=show.stdout,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
+            capture_output=True,
             timeout=5,
         )
-        if pid.returncode != 0:
-            return None
-        line = pid.stdout.decode("utf-8", errors="replace").strip()
-        if not line:
-            return None
-        return line.split()[0]
-    except (OSError, subprocess.SubprocessError):
+    except OSError, subprocess.SubprocessError:
         return None
+    if pid.returncode != 0:
+        return None
+    line = pid.stdout.decode("utf-8", errors="replace").strip()
+    return line.split()[0] if line else None

@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
-from pathlib import Path
 import sqlite3
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
@@ -45,6 +45,16 @@ CREATE INDEX IF NOT EXISTS idx_srv_principal ON entries(principal, ts DESC);
 CREATE INDEX IF NOT EXISTS idx_srv_ts ON entries(ts DESC);
 """
 
+_ENTRY_SELECT = "SELECT id, envelope_json, ingested_at FROM entries"
+
+
+def _row_to_item(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "envelope": json.loads(row["envelope_json"]),
+        "ingestedAt": row["ingested_at"],
+    }
+
 
 class PublicLedgerStore:
     def __init__(self, db_path: Path | str) -> None:
@@ -62,7 +72,7 @@ class PublicLedgerStore:
             return False, "expected DSSE envelope with application/vnd.in-toto+json"
         try:
             stmt = decode_statement(env)
-        except Exception:
+        except KeyError, TypeError, ValueError:
             return False, "invalid base64/JSON payload"
 
         if stmt.get("_type") != IN_TOTO_STATEMENT_TYPE:
@@ -91,7 +101,8 @@ class PublicLedgerStore:
         if principal.startswith("ssh:"):
             sigs = env.get("signatures") or []
             matched = any(
-                isinstance(s.get("keyid"), str) and principal[4:] == ssh_pubkey_fingerprint(s["keyid"])
+                isinstance(s.get("keyid"), str)
+                and principal[4:] == ssh_pubkey_fingerprint(s["keyid"])
                 for s in sigs
             )
             if not matched:
@@ -131,12 +142,12 @@ class PublicLedgerStore:
 
     def get_entry(self, eid: str) -> dict[str, Any] | None:
         row = self.conn.execute(
-            "SELECT id, envelope_json, ingested_at FROM entries WHERE id = ? LIMIT 1",
+            f"{_ENTRY_SELECT} WHERE id = ? LIMIT 1",
             (eid,),
         ).fetchone()
         if not row:
             return None
-        return {"id": row["id"], "envelope": json.loads(row["envelope_json"]), "ingestedAt": row["ingested_at"]}
+        return _row_to_item(row)
 
     def lookup(self, h: str) -> list[dict[str, Any]]:
         if not is_hash64(h):
@@ -164,9 +175,7 @@ class PublicLedgerStore:
             for r in rows:
                 if r["id"] not in seen_ids:
                     seen_ids.add(r["id"])
-                    results.append(
-                        {"id": r["id"], "envelope": json.loads(r["envelope_json"]), "ingestedAt": r["ingested_at"]}
-                    )
+                    results.append(_row_to_item(r))
                 if r["alias_of"] and r["alias_of"] not in visited:
                     queue.append(r["alias_of"])
         return results
@@ -182,6 +191,7 @@ class PublicLedgerStore:
     ) -> list[dict[str, Any]]:
         clauses: list[str] = []
         params: list[Any] = []
+        # Clauses are fixed strings; user values are bound as parameters.
         if session:
             clauses.append("(session_id = ? OR session_id LIKE ?)")
             params.extend([session, session + "%"])
@@ -197,23 +207,27 @@ class PublicLedgerStore:
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         params.append(min(limit, 200))
         rows = self.conn.execute(
-            f"SELECT id, envelope_json, ingested_at FROM entries {where} ORDER BY ts DESC LIMIT ?",
+            f"""
+            {_ENTRY_SELECT}
+            {where}
+            ORDER BY ts DESC
+            LIMIT ?
+            """,
             params,
         ).fetchall()
-        return [
-            {"id": r["id"], "envelope": json.loads(r["envelope_json"]), "ingestedAt": r["ingested_at"]}
-            for r in rows
-        ]
+        return [_row_to_item(r) for r in rows]
 
 
-def make_server(host: str, port: int, db_path: Path | str) -> tuple[ThreadingHTTPServer, PublicLedgerStore]:
+def make_server(
+    host: str, port: int, db_path: Path | str
+) -> tuple[ThreadingHTTPServer, PublicLedgerStore]:
     store = PublicLedgerStore(db_path)
 
     class Handler(BaseHTTPRequestHandler):
-        def log_message(self, format: str, *args: Any) -> None:
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002
             pass
 
-        def _send_json(self, obj: Any, status: int = 200) -> None:
+        def _send_json(self, obj: object, status: int = 200) -> None:
             raw = json.dumps(obj, indent=2).encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -250,7 +264,8 @@ def make_server(host: str, port: int, db_path: Path | str) -> tuple[ThreadingHTT
             body = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
 
             if parsed.path == "/api/v1/log/entries":
-                entries = body.get("entries") if isinstance(body, dict) and "entries" in body else [body]
+                raw_entries = body.get("entries") if isinstance(body, dict) else None
+                entries = raw_entries if isinstance(raw_entries, list) else [body]
                 accepted: list[str] = []
                 rejected: list[dict[str, Any]] = []
                 for env in entries:
@@ -260,7 +275,9 @@ def make_server(host: str, port: int, db_path: Path | str) -> tuple[ThreadingHTT
                     else:
                         rejected.append({"error": msg})
                 status = 400 if (not accepted and rejected) else 200
-                self._send_json({"ok": not rejected, "accepted": accepted, "rejected": rejected}, status)
+                self._send_json(
+                    {"ok": not rejected, "accepted": accepted, "rejected": rejected}, status
+                )
                 return
 
             if parsed.path == "/api/v1/index/retrieve":

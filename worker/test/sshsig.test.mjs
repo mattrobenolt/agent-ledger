@@ -6,7 +6,7 @@ import path from "node:path";
 import test from "node:test";
 
 import { IN_TOTO_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, validateAndVerifyDsse } from "../src/dsse.ts";
-import { canonicalJson, sha256Hex, sshPubkeyFingerprint, verifySshSig } from "../src/sshsig.ts";
+import { canonicalJson, sha256Hex, sshPubkeyFingerprint } from "../src/sshsig.ts";
 
 function makeTempKey(keyType) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dsse-test-"));

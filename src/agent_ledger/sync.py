@@ -4,14 +4,16 @@ from __future__ import annotations
 
 import json
 import os
-from pathlib import Path
-from typing import Any
 import urllib.error
 import urllib.request
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
-from .db import LedgerDB
 from .signing import read_pubkey_line, resolve_principal, resolve_signing_key, sign_statement
 from .spec import build_statement, entry_id, git_commit_uri, git_patch_uri, github_subject_uri
+
+if TYPE_CHECKING:
+    from .db import LedgerDB
 
 
 def default_remote_url() -> str | None:
@@ -27,7 +29,7 @@ def _http_json(
     timeout: float = 10.0,
 ) -> dict[str, Any]:
     data = json.dumps(body).encode("utf-8") if body is not None else None
-    headers = {"Accept": "application/json"}
+    headers = {"Accept": "application/json", "User-Agent": "agent-ledger/0.1"}
     if data is not None:
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
@@ -87,7 +89,9 @@ def sync_pending(
 ) -> dict[str, int]:
     key_path = signing_key or resolve_signing_key()
     if not key_path:
-        raise RuntimeError("No SSH signing key found. Set AGENT_LEDGER_SIGNING_KEY or git user.signingkey.")
+        raise RuntimeError(
+            "No SSH signing key found. Set AGENT_LEDGER_SIGNING_KEY or git user.signingkey."
+        )
     pubkey = read_pubkey_line(key_path)
     resolved_principal = principal or resolve_principal(pubkey)
 

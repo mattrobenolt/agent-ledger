@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
 import json
 import os
-from pathlib import Path
 import sqlite3
-from typing import Any
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Self
 
-from .context import AgentContext
 from .spec import git_commit_uri, github_subject_uri, subject_hash
+
+if TYPE_CHECKING:
+    from .context import AgentContext
 
 SCHEMA = """
 PRAGMA journal_mode = WAL;
@@ -53,8 +55,10 @@ CREATE TABLE IF NOT EXISTS artifacts (
 CREATE INDEX IF NOT EXISTS idx_artifacts_session ON artifacts(session_id);
 CREATE INDEX IF NOT EXISTS idx_artifacts_external ON artifacts(external_id);
 CREATE INDEX IF NOT EXISTS idx_artifacts_repo_kind ON artifacts(repo, kind);
-CREATE INDEX IF NOT EXISTS idx_artifacts_patch_id ON artifacts(patch_id) WHERE patch_id IS NOT NULL;
-CREATE INDEX IF NOT EXISTS idx_artifacts_subject_hash ON artifacts(subject_hash) WHERE subject_hash IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_artifacts_patch_id
+    ON artifacts(patch_id) WHERE patch_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_artifacts_subject_hash
+    ON artifacts(subject_hash) WHERE subject_hash IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_artifacts_created ON artifacts(created_at DESC);
 
 CREATE TABLE IF NOT EXISTS commit_aliases (
@@ -69,6 +73,12 @@ CREATE TABLE IF NOT EXISTS commit_aliases (
 CREATE INDEX IF NOT EXISTS idx_aliases_new_sha ON commit_aliases(new_sha);
 """
 
+_ARTIFACT_SELECT = """
+    SELECT a.*, s.agent, s.agent_name, s.model, s.provider, s.session_file, s.host
+    FROM artifacts a
+    JOIN sessions s ON s.session_id = a.session_id
+"""
+
 
 def default_db_path() -> Path:
     override = os.environ.get("AGENT_LEDGER_DB")
@@ -80,7 +90,7 @@ def default_db_path() -> Path:
 
 
 def utc_now() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _derive_subject_uri(kind: str, repo: str, external_id: str, subject_uri: str | None) -> str:
@@ -118,7 +128,7 @@ class LedgerDB:
     def close(self) -> None:
         self.conn.close()
 
-    def __enter__(self) -> "LedgerDB":
+    def __enter__(self) -> Self:
         return self
 
     def __exit__(self, *args: object) -> None:
@@ -237,10 +247,8 @@ class LedgerDB:
 
     def pending_sync(self, *, limit: int = 100) -> list[dict[str, Any]]:
         rows = self.conn.execute(
-            """
-            SELECT a.*, s.agent, s.agent_name, s.model, s.provider, s.session_file, s.host
-            FROM artifacts a
-            JOIN sessions s ON s.session_id = a.session_id
+            f"""
+            {_ARTIFACT_SELECT}
             WHERE a.synced_at IS NULL
             ORDER BY a.created_at ASC
             LIMIT ?
@@ -258,10 +266,8 @@ class LedgerDB:
 
     def lookup_by_hash(self, s_hash: str) -> list[dict[str, Any]]:
         rows = self.conn.execute(
-            """
-            SELECT a.*, s.agent, s.agent_name, s.model, s.provider, s.session_file, s.host
-            FROM artifacts a
-            JOIN sessions s ON s.session_id = a.session_id
+            f"""
+            {_ARTIFACT_SELECT}
             WHERE a.subject_hash = ?
             ORDER BY a.created_at DESC
             """,
@@ -281,10 +287,8 @@ class LedgerDB:
 
             if len(cur) < 40:
                 row = self.conn.execute(
-                    """
-                    SELECT a.*, s.agent, s.agent_name, s.model, s.provider, s.session_file, s.host
-                    FROM artifacts a
-                    JOIN sessions s ON s.session_id = a.session_id
+                    f"""
+                    {_ARTIFACT_SELECT}
                     WHERE a.kind = 'commit' AND a.external_id LIKE ?
                     ORDER BY a.created_at DESC
                     LIMIT 1
@@ -293,10 +297,8 @@ class LedgerDB:
                 ).fetchone()
             else:
                 row = self.conn.execute(
-                    """
-                    SELECT a.*, s.agent, s.agent_name, s.model, s.provider, s.session_file, s.host
-                    FROM artifacts a
-                    JOIN sessions s ON s.session_id = a.session_id
+                    f"""
+                    {_ARTIFACT_SELECT}
                     WHERE a.kind = 'commit' AND a.external_id = ?
                     LIMIT 1
                     """,
@@ -322,10 +324,8 @@ class LedgerDB:
 
         if patch_id:
             row = self.conn.execute(
-                """
-                SELECT a.*, s.agent, s.agent_name, s.model, s.provider, s.session_file, s.host
-                FROM artifacts a
-                JOIN sessions s ON s.session_id = a.session_id
+                f"""
+                {_ARTIFACT_SELECT}
                 WHERE a.kind = 'commit' AND a.patch_id = ?
                 ORDER BY a.created_at DESC
                 LIMIT 1
@@ -339,13 +339,13 @@ class LedgerDB:
 
         return None
 
-    def lookup_github(self, *, repo: str | None = None, ref: str | None = None, url: str | None = None) -> list[dict[str, Any]]:
+    def lookup_github(
+        self, *, repo: str | None = None, ref: str | None = None, url: str | None = None
+    ) -> list[dict[str, Any]]:
         if url:
             rows = self.conn.execute(
-                """
-                SELECT a.*, s.agent, s.agent_name, s.model, s.provider, s.session_file, s.host
-                FROM artifacts a
-                JOIN sessions s ON s.session_id = a.session_id
+                f"""
+                {_ARTIFACT_SELECT}
                 WHERE a.url = ?
                 ORDER BY a.created_at DESC
                 """,
@@ -356,10 +356,8 @@ class LedgerDB:
 
         if repo and ref:
             rows = self.conn.execute(
-                """
-                SELECT a.*, s.agent, s.agent_name, s.model, s.provider, s.session_file, s.host
-                FROM artifacts a
-                JOIN sessions s ON s.session_id = a.session_id
+                f"""
+                {_ARTIFACT_SELECT}
                 WHERE a.repo = ? AND (a.external_id = ? OR a.external_id = ?)
                 ORDER BY a.created_at DESC
                 """,
@@ -369,9 +367,12 @@ class LedgerDB:
 
         return []
 
-    def session_artifacts(self, session_id: str) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+    def session_artifacts(
+        self, session_id: str
+    ) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
         srow = self.conn.execute(
-            "SELECT * FROM sessions WHERE session_id = ? OR session_id LIKE ? ORDER BY last_seen_at DESC LIMIT 1",
+            "SELECT * FROM sessions WHERE session_id = ? OR session_id LIKE ? "
+            "ORDER BY last_seen_at DESC LIMIT 1",
             (session_id, session_id + "%"),
         ).fetchone()
         if srow is None:
@@ -401,9 +402,7 @@ class LedgerDB:
         params.append(limit)
         rows = self.conn.execute(
             f"""
-            SELECT a.*, s.agent, s.agent_name, s.model, s.provider, s.session_file, s.host
-            FROM artifacts a
-            JOIN sessions s ON s.session_id = a.session_id
+            {_ARTIFACT_SELECT}
             {where}
             ORDER BY a.created_at DESC
             LIMIT ?

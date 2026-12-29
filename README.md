@@ -8,12 +8,15 @@ See [SPEC.md](SPEC.md) for the protocol specification.
 
 - `src/agent_ledger/` — Python CLI, `git` and `gh` fast-path shims, local SQLite WAL ledger, DSSE SSH signer/verifier, sync client, and local reference server.
 - `worker/` — Cloudflare Worker (Durable Object SQLite index + R2 immutable DSSE archive + pure WebCrypto `SSHSIG` verifier + public web explorer).
-- `flake.nix`, `.envrc`, `Justfile` — Nix devShell (`just`, `nodejs`, `openssh`, `python3`, `sqlite`, `wrangler`).
+- `flake.nix`, `.envrc`, `Justfile` — Nix devShell (`just`, `nodejs`, `openssh`, `python3`, `ruff`, `sqlite`, `ty`, `uv`, `wrangler`).
 
 ## Usage
 
 ```sh
-# Run all tests (Python shims/sync + Worker WebCrypto DSSE verification)
+# Lint, format-check, typecheck, and run all tests
+just check
+
+# Run all tests only (Python shims/sync + Worker WebCrypto DSSE verification)
 just test
 
 # Install git, gh, and agent-ledger shims into ~/.pi/agent/bin
