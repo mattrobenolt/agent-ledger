@@ -1,0 +1,20 @@
+{
+  "name": "colophon",
+  "version": "0.1.0",
+  "description": "Cryptographic provenance for AI-authored work: automatically attest git commits and GitHub actions, and annotate PR, issue, and commit lookups with signed agent-session provenance.",
+  "author": {
+    "name": "Matt Robenolt",
+    "email": "m@robenolt.com"
+  },
+  "homepage": "https://github.com/mattrobenolt/colophon",
+  "repository": "https://github.com/mattrobenolt/colophon",
+  "keywords": [
+    "colophon",
+    "provenance",
+    "attestation",
+    "dsse",
+    "in-toto",
+    "git",
+    "github"
+  ]
+}

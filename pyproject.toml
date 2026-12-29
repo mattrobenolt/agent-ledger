@@ -12,6 +12,7 @@ authors = [{ name = "Matt Robenolt", email = "m@robenolt.com" }]
 dependencies = [
     "click>=8.5.1",
     "pyrage>=1.4.0",
+    "rich>=15.0.0",
 ]
 
 [project.scripts]

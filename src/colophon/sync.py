@@ -124,6 +124,10 @@ def remote_get_entry(remote_url: str, eid: str) -> dict[str, Any]:
     return _http_json("GET", f"{remote_url.rstrip('/')}/api/v1/log/entries/{eid}")
 
 
+def remote_info(remote_url: str) -> dict[str, Any]:
+    return _http_json("GET", f"{remote_url.rstrip('/')}/api/v1/info")
+
+
 def verify_entry_offline(
     entry: dict[str, Any], *, github_user: str | None = None
 ) -> dict[str, Any]:

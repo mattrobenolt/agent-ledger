@@ -106,7 +106,12 @@ def _record_post_git(
         return
 
     if subcommand in ("cherry-pick", "revert", "merge", "am"):
-        rev_range = f"{old_head}..{new_head}" if old_head else new_head
+        base_ref = (
+            git_output(real_git, ["rev-parse", "ORIG_HEAD"], cwd=cwd, git_dir=git_dir)
+            if "--continue" in sub_args
+            else old_head
+        )
+        rev_range = f"{base_ref}..{new_head}" if base_ref else new_head
         shas_raw = git_output(
             real_git, ["rev-list", "--max-count=50", rev_range], cwd=cwd, git_dir=git_dir
         )
@@ -130,16 +135,23 @@ def _record_post_git(
             _record_commit(ctx, real_git, sha, cwd=cwd, git_dir=git_dir, relation=rel)
         return
 
-    if subcommand == "rebase" and old_head:
+    if subcommand == "rebase":
+        base_ref = (
+            git_output(real_git, ["rev-parse", "ORIG_HEAD"], cwd=cwd, git_dir=git_dir)
+            if "--continue" in sub_args
+            else old_head
+        )
+        if not base_ref:
+            return
         new_shas_raw = git_output(
             real_git,
-            ["rev-list", "--max-count=50", f"{old_head}..{new_head}"],
+            ["rev-list", "--max-count=50", f"{base_ref}..{new_head}"],
             cwd=cwd,
             git_dir=git_dir,
         )
         old_shas_raw = git_output(
             real_git,
-            ["rev-list", "--max-count=50", f"{new_head}..{old_head}"],
+            ["rev-list", "--max-count=50", f"{new_head}..{base_ref}"],
             cwd=cwd,
             git_dir=git_dir,
         )

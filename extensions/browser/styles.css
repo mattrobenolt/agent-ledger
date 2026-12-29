@@ -1,0 +1,119 @@
+/* Colophon — subtle GitHub-native provenance pills */
+
+.colophon-badge-group {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-left: 8px;
+  vertical-align: middle;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial,
+    sans-serif;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.colophon-badge {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--borderColor-success-muted, rgba(74, 194, 107, 0.4));
+  background-color: var(--bgColor-success-muted, rgba(74, 194, 107, 0.12));
+  color: var(--fgColor-success, #1a7f37);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 18px;
+  letter-spacing: 0.01em;
+  vertical-align: middle;
+  cursor: default;
+  user-select: none;
+}
+
+.colophon-badge:hover,
+.colophon-badge:focus-visible {
+  border-color: var(--borderColor-success-emphasis, rgba(74, 194, 107, 0.65));
+}
+
+.colophon-badge:focus-visible {
+  outline: 2px solid var(--focus-outlineColor, #0969da);
+  outline-offset: 1px;
+}
+
+.colophon-badge--unverified {
+  border-color: var(--borderColor-attention-muted, rgba(212, 167, 44, 0.4));
+  background-color: var(--bgColor-attention-muted, rgba(212, 167, 44, 0.12));
+  color: var(--fgColor-attention, #9a6700);
+}
+
+.colophon-badge--unverified:hover,
+.colophon-badge--unverified:focus-visible {
+  border-color: var(--borderColor-attention-emphasis, rgba(212, 167, 44, 0.65));
+}
+
+.colophon-badge__label {
+  display: inline;
+}
+
+.colophon-tooltip {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 1000;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 280px;
+  max-width: 380px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid #444c56;
+  background-color: #24292f;
+  color: #f0f6fc;
+  box-shadow: 0 8px 24px rgba(31, 35, 40, 0.32);
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 1.45;
+  letter-spacing: 0;
+  text-align: left;
+  white-space: normal;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 0.12s ease, visibility 0.12s ease;
+}
+
+.colophon-badge:hover .colophon-tooltip,
+.colophon-badge:focus-visible .colophon-tooltip {
+  opacity: 1;
+  visibility: visible;
+}
+
+.colophon-tooltip__row {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+}
+
+.colophon-tooltip__label {
+  flex: 0 0 64px;
+  color: rgba(240, 246, 252, 0.68);
+  text-transform: lowercase;
+}
+
+.colophon-tooltip__value {
+  flex: 1 1 auto;
+  color: #f0f6fc;
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono",
+    monospace;
+  word-break: break-all;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .colophon-tooltip {
+    transition: none;
+  }
+}

@@ -18,6 +18,15 @@ from .context import AgentContext, detect_context
 from .db import LedgerDB, default_db_path
 from .enrich import enrich_git_commit, enrich_github_ref, find_pi_session_file, normalize_entry
 from .record import record_attestation
+from .render import (
+    console,
+    render_doctor,
+    render_git_blame,
+    render_git_log,
+    render_inspect,
+    render_who,
+    short_session,
+)
 from .server import make_server
 from .signing import read_pubkey_line, resolve_signing_key, ssh_pubkey_fingerprint
 from .spec import (
@@ -30,6 +39,7 @@ from .spec import (
 from .sync import (
     default_remote_url,
     remote_get_entry,
+    remote_info,
     remote_lookup,
     remote_session,
     sync_pending,
@@ -40,12 +50,6 @@ from .util import debug, find_real_binary, git_output, git_patch_id
 _BLAME_LINE_RE = re.compile(r"^[0-9a-f]{40} ")
 _SHA40_RE = re.compile(r"^[0-9a-fA-F]{40}$")
 _EMPTY_SHA = "0" * 40
-
-
-def _short_session(sid: str) -> str:
-    """Use the trailing random segment for UUIDv7/v1 (leading bits are timestamp)."""
-    clean = sid.strip()
-    return clean[-8:] if len(clean) > 8 else clean
 
 
 def _resolve_target_hashes(
@@ -65,7 +69,13 @@ def _resolve_target_hashes(
     if _SHA40_RE.match(target):
         return [subject_hash(git_commit_uri(target))], enrich_git_commit(real_git, target), None
 
-    return candidate_subject_hashes(target), None, enrich_github_ref(target)
+    hashes = candidate_subject_hashes(target)
+    gh_info = enrich_github_ref(target)
+    if gh_info and gh_info.get("node_id"):
+        node_hash = subject_hash(f"github:node:{gh_info['node_id']}")
+        if node_hash not in hashes:
+            hashes.insert(0, node_hash)
+    return hashes, None, gh_info
 
 
 def _follow_same_signer_relations(
@@ -456,36 +466,7 @@ def who(
         click.echo(f"No provenance record for {target}")
         raise SystemExit(1)
 
-    for r in records:
-        sig = "verified" if r["verified"] else "UNVERIFIED"
-        click.echo(f"{target}  [{r['source']}, {sig}]")
-        click.echo(f"  session: {r['session']}")
-        click.echo(f"  signer:  {r['signer']}")
-        click.echo(f"  entry:   {r['id']}")
-        click.echo(f"  subject: {r['subject']}")
-        click.echo(f"  when:    {r['ts']}")
-        local = r.get("local") or {}
-        if local.get("pi_session_file"):
-            click.echo(f"  pi log:  {local['pi_session_file']}")
-        git_meta = local.get("git")
-        if git_meta:
-            click.echo(
-                f"  git:     {git_meta['repo']} {git_meta['sha'][:10]} {git_meta['subject']}"
-            )
-        gh_meta = local.get("github")
-        if gh_meta:
-            auth = gh_meta.get("author") or "?"
-            v = gh_meta.get("author_key_verified")
-            v_str = " (key verified)" if v is True else (" (KEY MISMATCH)" if v is False else "")
-            click.echo(
-                f"  github:  {gh_meta['repo']}#{gh_meta['number']} [{gh_meta.get('state')}] "
-                f"@{auth}{v_str} — {gh_meta.get('title')}"
-            )
-        for rel in r.get("related") or []:
-            click.echo(
-                f"  via {rel['relation']}: entry={rel['id'][:10]} "
-                f"session={str(rel.get('session') or '')[:8]}"
-            )
+    render_who(target, records)
 
 
 @main.command()
@@ -561,32 +542,7 @@ def inspect(
         click.echo(json.dumps(rec, indent=2))
         return
 
-    sig = "verified" if rec["verified"] else "UNVERIFIED"
-    click.echo(f"entry {rec['id']}  [{rec['source']}, {sig}]")
-    click.echo(f"  when:    {rec['ts']}")
-    click.echo(f"  signer:  {rec['signer']}")
-    local = rec.get("local") or {}
-    if local.get("signer_identity"):
-        click.echo(f"  identity:{local['signer_identity']} (from allowed_signers)")
-    click.echo(f"  session: {rec['session']}")
-    click.echo(f"  subject: {rec['subject']}")
-    pi_meta = local.get("pi")
-    if pi_meta:
-        click.echo("  pi session:")
-        click.echo(f"    file:  {pi_meta['file']}")
-        if pi_meta.get("cwd"):
-            click.echo(f"    cwd:   {pi_meta['cwd']}")
-        if pi_meta.get("model"):
-            click.echo(f"    model: {pi_meta['model']}")
-        if pi_meta.get("started_at"):
-            click.echo(f"    start: {pi_meta['started_at']}")
-    git_meta = local.get("git")
-    if git_meta:
-        click.echo("  git commit (matched locally):")
-        click.echo(f"    repo:    {git_meta['repo']}")
-        click.echo(f"    sha:     {git_meta['sha']}")
-        click.echo(f"    author:  {git_meta['author']}")
-        click.echo(f"    subject: {git_meta['subject']}")
+    render_inspect(rec)
 
 
 @main.command()
@@ -814,24 +770,33 @@ def serve(host: str, port: int, db: str) -> None:
 @main.command()
 @click.option("--json", "as_json", is_flag=True)
 def doctor(as_json: bool) -> None:
-    """Check signing key, local cache, and remote reachability."""
+    """Check signing key policy, local cache, and remote /api/v1/info."""
     db_path = default_db_path()
     remote = default_remote_url()
     key_path = resolve_signing_key()
     pubkey: str | None = None
     fp: str | None = None
+    key_policy_ok: bool | None = None
     remote_ok: bool | None = None
+    server_info: dict[str, Any] | None = None
 
     if key_path:
         try:
             pubkey = read_pubkey_line(key_path)
             fp = ssh_pubkey_fingerprint(pubkey)
+            ktype = pubkey.split()[0]
+            key_policy_ok = ktype in (
+                "ssh-ed25519",
+                "ecdsa-sha2-nistp384",
+                "ecdsa-sha2-nistp521",
+                "ssh-rsa",
+            )
         except Exception as exc:
             debug(f"doctor key check failed: {exc}")
 
     if remote:
         try:
-            remote_session(remote, "__doctor_probe__", limit=1)
+            server_info = remote_info(remote)
             remote_ok = True
         except Exception:
             remote_ok = False
@@ -840,18 +805,54 @@ def doctor(as_json: bool) -> None:
         "db_path": str(db_path),
         "remote": remote,
         "remote_ok": remote_ok,
+        "server_info": server_info,
         "signing_key": str(key_path) if key_path else None,
         "signer": fp,
+        "key_policy_ok": key_policy_ok,
     }
     if as_json:
         click.echo(json.dumps(info, indent=2))
     else:
-        click.echo(f"db:          {db_path}")
-        click.echo(f"remote:      {remote or '(disabled)'} (ok={remote_ok})")
-        click.echo(f"signing_key: {key_path or 'MISSING'}")
-        click.echo(f"signer:      {fp or '-'}")
-    ok = bool(key_path and pubkey and (remote_ok is not False))
+        render_doctor(info)
+    ok = bool(key_path and pubkey and key_policy_ok is not False and remote_ok is not False)
     raise SystemExit(0 if ok else 1)
+
+
+@main.command()
+@click.option("--json", "as_json", is_flag=True)
+def stats(as_json: bool) -> None:
+    """Summarize locally cached Colophon entries and sessions."""
+    db_path = default_db_path()
+    with LedgerDB(db_path) as db:
+        total = db.conn.execute("SELECT COUNT(*) FROM entries").fetchone()[0]
+        unsynced = db.conn.execute(
+            "SELECT COUNT(*) FROM entries WHERE synced_at IS NULL"
+        ).fetchone()[0]
+        sessions_count = db.conn.execute(
+            "SELECT COUNT(DISTINCT session_id) FROM entries WHERE session_id != ''"
+        ).fetchone()[0]
+        top_sessions = db.list_sessions(limit=5)
+
+    payload = {
+        "db_path": str(db_path),
+        "entries": total,
+        "synced": total - unsynced,
+        "unsynced": unsynced,
+        "sessions": sessions_count,
+        "recent_sessions": top_sessions,
+    }
+    if as_json:
+        click.echo(json.dumps(payload, indent=2))
+        return
+    console.print(
+        f"[bold]colophon[/bold]  entries={total}  synced={total - unsynced}  "
+        f"unsynced={unsynced}  sessions={sessions_count}"
+    )
+    for s in top_sessions:
+        sid = short_session(str(s["session_id"]))
+        console.print(
+            f"  [cyan]{sid}[/cyan]  entries={s['entry_count']}  [dim]{s['last_seen_at']}[/dim]"
+        )
 
 
 @main.command()
@@ -910,6 +911,25 @@ def install(bin_dir: str) -> None:
         click.echo(f"installed {dest}")
 
 
+@main.command()
+@click.option("--bin-dir", default="~/.pi/agent/bin", show_default=True)
+def uninstall(bin_dir: str) -> None:
+    """Safely remove Colophon shims from a bin directory (never removes non-Colophon binaries)."""
+    target = Path(bin_dir).expanduser().resolve()
+    removed = 0
+    for name in ("git", "gh", "colo"):
+        dest = target / name
+        if not dest.is_file():
+            continue
+        head = dest.read_text(encoding="utf-8", errors="ignore")[:300]
+        if "# colophon" in head or "colophon.cli" in head:
+            dest.unlink()
+            click.echo(f"removed {dest}")
+            removed += 1
+    if removed == 0:
+        click.echo(f"no colophon shims found in {target}")
+
+
 @main.group("git")
 def git_group() -> None:
     """Git views enriched with Colophon provenance."""
@@ -963,30 +983,22 @@ def git_blame(
         click.echo(json.dumps(payload, indent=2))
         return
 
-    for sha, lineno, author, text in lines:
-        rec = cache[sha]
-        if rec:
-            sid = str(rec.get("session") or "")
-            who_str = f"agent:{_short_session(sid)}" if sid else "agent:sealed"
-        elif sha == _EMPTY_SHA:
-            who_str = "uncommitted"
-        else:
-            who_str = author[:18]
-        click.echo(f"{sha[:8]} ({who_str:<18} {lineno:>4}) {text}")
+    render_git_blame(lines, cache, _EMPTY_SHA)
 
 
 @git_group.command("log")
+@click.argument("git_args", nargs=-1)
 @click.option("-n", "--limit", default=20, type=int, show_default=True)
 @click.option("--remote", default=None, help="Remote Colophon URL.")
 @click.option("--json", "as_json", is_flag=True)
-def git_log(limit: int, remote: str | None, as_json: bool) -> None:
-    """Run git log annotated with agent session provenance."""
+def git_log(git_args: tuple[str, ...], limit: int, remote: str | None, as_json: bool) -> None:
+    """Run git log annotated with agent session provenance (accepts rev ranges and paths)."""
     real_git = find_real_binary("git", exclude_dir=os.environ.get("COLOPHON_SHIM_DIR"))
     if not real_git:
         raise click.ClickException("git not found on PATH")
 
     res = subprocess.run(
-        [real_git, "log", f"-n{limit}", "--format=%H\t%an\t%ad\t%s", "--date=short"],
+        [real_git, "log", f"-n{limit}", "--format=%H\t%an\t%ad\t%s", "--date=short", *git_args],
         capture_output=True,
         text=True,
     )
@@ -1017,14 +1029,40 @@ def git_log(limit: int, remote: str | None, as_json: bool) -> None:
         click.echo(json.dumps(payload, indent=2))
         return
 
-    for sha, author, date, subj in commits:
-        rec = cache[sha]
-        if rec:
-            sid = str(rec.get("session") or "")
-            tag = f"[agent:{_short_session(sid)}]" if sid else "[agent:sealed]"
-        else:
-            tag = "[-]"
-        click.echo(f"{sha[:8]} {date} {tag:<17} {author:<16} {subj}")
+    render_git_log(commits, cache)
+
+
+@git_group.command("show")
+@click.argument("rev", default="HEAD")
+@click.option("--remote", default=None, help="Remote Colophon URL.")
+@click.option("--json", "as_json", is_flag=True)
+def git_show(rev: str, remote: str | None, as_json: bool) -> None:
+    """Show a commit's metadata, diffstat, and verified Colophon provenance."""
+    real_git = find_real_binary("git", exclude_dir=os.environ.get("COLOPHON_SHIM_DIR"))
+    if not real_git:
+        raise click.ClickException("git not found on PATH")
+
+    sha = git_output(real_git, ["rev-parse", "--verify", f"{rev}^{{commit}}"])
+    if not sha:
+        raise click.ClickException(f"Unknown git revision: {rev}")
+
+    git_meta = enrich_git_commit(real_git, sha)
+    stat_out = git_output(real_git, ["show", "--stat", "--format=", sha]) or ""
+    remote_url = remote or default_remote_url()
+    rec = _resolve_commit_map(real_git, {sha}, remote_url).get(sha)
+
+    if as_json:
+        click.echo(json.dumps({"git": git_meta, "stat": stat_out, "provenance": rec}, indent=2))
+        return
+
+    if rec:
+        render_who(sha[:10], [rec])
+    elif git_meta:
+        console.print(
+            f"[yellow]{sha[:10]}[/yellow]  {git_meta['subject']}  [dim](unattested)[/dim]"
+        )
+    if stat_out:
+        console.print(stat_out, style="dim")
 
 
 if __name__ == "__main__":

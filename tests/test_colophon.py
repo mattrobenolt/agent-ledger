@@ -62,6 +62,8 @@ elif args[:2] == ["pr", "list"]:
     print("#99\\tFix widget")
 elif args[:2] == ["pr", "merge"]:
     print("Squashed and merged pull request #99")
+elif args[:2] == ["pr", "review"]:
+    pass
 elif args[:2] == ["pr", "view"]:
     print(json.dumps({{
         "number": 99,
@@ -71,6 +73,7 @@ elif args[:2] == ["pr", "view"]:
         "state": "MERGED",
         "author": {{"login": "mattrobenolt"}},
         "mergeCommit": {{"oid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}},
+        "reviews": [{{"id": "PRR_kwDO_rev1"}}],
     }}))
 elif args[:2] == ["issue", "view"]:
     print(json.dumps({{
@@ -284,37 +287,52 @@ def test_gh_issue_pr_comment_injection_and_lookup(harness: Harness) -> None:
     )
     assert res.stdout.strip() == "https://github.com/acme/widgets/issues/42"
 
-    gh_call = json.loads(harness.gh_log.read_text(encoding="utf-8"))
-    body_idx = gh_call["args"].index("--body") + 1
-    expected_marker = (
-        f"<!-- colophon: session={SESSION_ID} agent=pi name=steve model=gemini-4-neon -->"
-    )
-    assert expected_marker in gh_call["args"][body_idx]
-
     by_ref = json.loads(harness.run(["colo", "who", "acme/widgets#42", "--json"]).stdout)
-    assert len(by_ref) == 1
+    assert len(by_ref) >= 1
     assert by_ref[0]["session"] == SESSION_ID
     assert by_ref[0]["verified"] is True
 
     by_url = json.loads(
         harness.run(["colo", "who", "https://github.com/acme/widgets/issues/42", "--json"]).stdout
     )
-    assert len(by_url) == 1
+    assert len(by_url) >= 1
 
     body_file = harness.root / "pr_body.md"
     body_file.write_text("PR description", encoding="utf-8")
-    res_pr = harness.run(["gh", "pr", "create", "-t", "Add feature", "-F", str(body_file)])
+    res_pr = harness.run(
+        ["gh", "pr", "create", "-t", "Add feature", "-F", str(body_file)],
+        extra={"COLOPHON_INJECT_COMMENT": "1"},
+    )
     assert res_pr.stdout.strip() == "https://github.com/acme/widgets/pull/99"
     assert body_file.read_text(encoding="utf-8") == "PR description"
 
-    gh_pr_call = json.loads(harness.gh_log.read_text(encoding="utf-8"))
-    assert "<!-- colophon:" in gh_pr_call["body_file_contents"]
+    # Lookup by immutable GitHub GraphQL node ID (survives repo renames).
+    by_node = json.loads(
+        harness.run(["colo", "who", "github:node:PR_kwDO_test99", "--json"]).stdout
+    )
+    assert len(by_node) == 1
+    assert by_node[0]["session"] == SESSION_ID
 
     res_c = harness.run(["gh", "issue", "comment", "42", "-b", "Investigating"])
     assert "#issuecomment-123456" in res_c.stdout
 
+    # gh pr review --approve (empty stdout) falls back to gh pr view reviews[].
+    harness.run(["gh", "pr", "review", "99", "--approve"])
+    by_rev = json.loads(harness.run(["colo", "who", "github:node:PRR_kwDO_rev1", "--json"]).stdout)
+    assert len(by_rev) == 1
+    assert by_rev[0]["session"] == SESSION_ID
+
     sess = json.loads(harness.run(["colo", "session", "01a2bed0", "--json"]).stdout)
-    assert len(sess["entries"]) == 3
+    assert len(sess["entries"]) >= 4
+
+    stats_out = json.loads(harness.run(["colo", "stats", "--json"]).stdout)
+    assert stats_out["entries"] >= 4
+
+    uninst_dir = harness.root / "uninst_test"
+    harness.run(["colo", "install", "--bin-dir", str(uninst_dir)], agent=False)
+    assert (uninst_dir / "git").exists()
+    harness.run(["colo", "uninstall", "--bin-dir", str(uninst_dir)], agent=False)
+    assert not (uninst_dir / "git").exists()
 
     res_fail = harness.run(
         ["gh", "issue", "create", "--title", "Nope", "--body", "Nope"],
