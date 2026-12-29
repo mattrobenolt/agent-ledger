@@ -18,7 +18,7 @@ from colophon.core.context import AgentContext, detect_context
 from colophon.core.record import record_attestation
 from colophon.core.spec import subject_hash
 from colophon.core.sync import default_remote_url
-from colophon.core.util import debug, find_real_binary
+from colophon.core.util import debug, find_real_binary, pythonpath_export
 
 from .git import git_commit_uri
 
@@ -469,14 +469,8 @@ def shim_main(argv: list[str] | None = None) -> int:
     return proc.returncode
 
 
-def _pythonpath_line(src_dir: Path | None) -> str:
-    if src_dir is not None and src_dir.is_dir():
-        return f'    export PYTHONPATH="{src_dir}${{PYTHONPATH:+:$PYTHONPATH}}"\n'
-    return ""
-
-
 def render_shim(*, bin_dir: Path, src_dir: Path | None, python_bin: str) -> str:
-    pp = _pythonpath_line(src_dir)
+    pp = pythonpath_export(src_dir, indent="    ")
     return f"""#!/bin/sh
 # colophon gh shim (write-only capture; read commands exec real gh directly)
 set -e

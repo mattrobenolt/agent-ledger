@@ -26,6 +26,7 @@ python314Packages.buildPythonApplication {
 
   dependencies = [
     python314Packages.click
+    python314Packages.pydantic
     python314Packages.rich
   ];
 

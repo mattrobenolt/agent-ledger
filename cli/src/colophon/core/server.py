@@ -9,11 +9,12 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
 
+from pydantic import ValidationError
+
 from .db import utc_now
+from .models import DsseEnvelope, InTotoStatement
 from .signing import ssh_pubkey_fingerprint, verify_dsse
 from .spec import (
-    IN_TOTO_PAYLOAD_TYPE,
-    IN_TOTO_STATEMENT_TYPE,
     decode_statement,
     entry_id,
     is_hash64,
@@ -70,31 +71,16 @@ class PublicLedgerStore:
         self.conn.close()
 
     def ingest(self, env: dict[str, Any]) -> tuple[bool, str]:
-        if not isinstance(env, dict) or env.get("payloadType") != IN_TOTO_PAYLOAD_TYPE:
-            return False, "expected DSSE envelope with application/vnd.in-toto+json"
         try:
-            stmt = decode_statement(env)
-        except Exception:
-            return False, "invalid base64/JSON payload"
+            DsseEnvelope.model_validate(env)
+            stmt_raw = decode_statement(env)
+            stmt = InTotoStatement.model_validate(stmt_raw)
+        except (ValidationError, ValueError, KeyError, TypeError) as exc:
+            return False, f"invalid DSSE/in-toto payload: {exc}"
 
-        if stmt.get("_type") != IN_TOTO_STATEMENT_TYPE:
-            return False, "unsupported statement _type"
-
-        subjects = stmt.get("subject")
-        if not isinstance(subjects, list) or not subjects:
-            return False, "missing subject[]"
-
-        hashes: list[str] = []
-        for s in subjects:
-            h = (s.get("digest") or {}).get("sha256", "") if isinstance(s, dict) else ""
-            if not is_hash64(h):
-                return False, "subject digest.sha256 must be 64-hex"
-            hashes.append(h)
-
-        pred = stmt.get("predicate") or {}
-        if not pred.get("ts"):
-            return False, "missing predicate.ts"
-        session_id = str(pred.get("session") or (pred.get("actor") or {}).get("session") or "")
+        hashes = [s.digest.sha256 for s in stmt.subject]
+        pred = stmt_raw.get("predicate") or {}
+        session_id = str(stmt.predicate.session or (pred.get("actor") or {}).get("session") or "")
 
         if not verify_dsse(env):
             return False, "invalid DSSE signature"

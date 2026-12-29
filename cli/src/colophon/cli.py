@@ -15,6 +15,7 @@ import click
 from .core.context import AgentContext, detect_context
 from .core.db import LedgerDB, default_db_path
 from .core.enrich import normalize_entry
+from .core.models import SCHEMA_MODELS
 from .core.record import record_attestation
 from .core.server import make_server
 from .core.signing import read_pubkey_line, resolve_signing_key, ssh_pubkey_fingerprint
@@ -28,7 +29,7 @@ from .core.sync import (
     sync_pending,
     verify_entry_offline,
 )
-from .core.util import debug
+from .core.util import debug, pythonpath_export
 from .modules import ARTIFACT_MODULES, build_open_command, resolve_target
 from .modules.git import render_shim as render_git_shim
 from .modules.github import fetch_github_pubkeys
@@ -109,11 +110,7 @@ def _follow_same_signer_relations(
 
 
 def _render_cli_shim(*, src_dir: Path | None, python_bin: str) -> str:
-    pp = (
-        f'export PYTHONPATH="{src_dir}${{PYTHONPATH:+:$PYTHONPATH}}"\n'
-        if (src_dir and src_dir.is_dir())
-        else ""
-    )
+    pp = pythonpath_export(src_dir)
     return f"""#!/bin/sh
 {pp}exec "{python_bin}" -m colophon.cli "$@"
 """
@@ -594,6 +591,17 @@ def serve(host: str, port: int, db: str) -> None:
     finally:
         httpd.server_close()
         store.close()
+
+
+@main.command()
+@click.argument(
+    "name",
+    type=click.Choice(sorted(SCHEMA_MODELS)),
+    default="statement",
+)
+def schema(name: str) -> None:
+    """Print the JSON Schema for a Colophon v1 wire model."""
+    click.echo(json.dumps(SCHEMA_MODELS[name].model_json_schema(), indent=2))
 
 
 @main.command()

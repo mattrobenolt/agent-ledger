@@ -10,9 +10,31 @@ import os
 import re
 from typing import Any
 
-IN_TOTO_STATEMENT_TYPE = "https://in-toto.io/Statement/v1"
-IN_TOTO_PAYLOAD_TYPE = "application/vnd.in-toto+json"
-PREDICATE_TYPE_V1 = "https://github.com/mattrobenolt/colophon/provenance/v1"
+from .models import (
+    IN_TOTO_PAYLOAD_TYPE,
+    IN_TOTO_STATEMENT_TYPE,
+    PREDICATE_TYPE_V1,
+    InTotoDigest,
+    InTotoStatement,
+    InTotoSubject,
+    ProvenancePredicate,
+    ProvenanceRelation,
+)
+
+__all__ = [
+    "IN_TOTO_PAYLOAD_TYPE",
+    "IN_TOTO_STATEMENT_TYPE",
+    "PREDICATE_TYPE_V1",
+    "SSHSIG_NAMESPACE",
+    "build_statement",
+    "canonical_json",
+    "decode_statement",
+    "dsse_pae",
+    "entry_id",
+    "is_hash64",
+    "subject_hash",
+]
+
 SSHSIG_NAMESPACE = "colophon"
 
 _HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -74,32 +96,34 @@ def build_statement(
     sealed: str | None = None,
     ext: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Build an in-toto Statement v1 with hashed subjects, typed relations, and optional sealing."""
-    subjects: list[dict[str, Any]] = [
-        {"name": "primary", "digest": {"sha256": subject_hash(subject_uri)}}
+    """Build and validate an in-toto Statement v1 via Pydantic."""
+    primary_digest = subject_hash(subject_uri)
+    subjects: list[InTotoSubject] = [
+        InTotoSubject(name="primary", digest=InTotoDigest(sha256=primary_digest))
     ]
-    seen = {subjects[0]["digest"]["sha256"]}
+    seen = {primary_digest}
     for name, uri in alias_uris or []:
         h = subject_hash(uri)
         if h not in seen:
             seen.add(h)
-            subjects.append({"name": name, "digest": {"sha256": h}})
+            subjects.append(InTotoSubject(name=name, digest=InTotoDigest(sha256=h)))
 
-    predicate: dict[str, Any] = {"ts": ts}
-    if session_id:
-        predicate["session"] = session_id
-    if relations:
-        predicate["relations"] = [
-            {"type": rel_type, "digest": subject_hash(uri)} for rel_type, uri in relations
+    pred = ProvenancePredicate(
+        ts=ts,
+        session=session_id,
+        relations=[
+            ProvenanceRelation(type=rel_type, digest=subject_hash(uri))
+            for rel_type, uri in relations
         ]
-    if sealed:
-        predicate["sealed"] = sealed
-    if ext:
-        predicate["ext"] = ext
-
-    return {
-        "_type": IN_TOTO_STATEMENT_TYPE,
-        "subject": subjects,
-        "predicateType": PREDICATE_TYPE_V1,
-        "predicate": predicate,
-    }
+        if relations
+        else None,
+        sealed=sealed,
+        ext=ext,
+    )
+    stmt = InTotoStatement(
+        _type=IN_TOTO_STATEMENT_TYPE,
+        subject=subjects,
+        predicateType=PREDICATE_TYPE_V1,
+        predicate=pred,
+    )
+    return stmt.model_dump(by_alias=True, exclude_none=True)

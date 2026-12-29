@@ -16,8 +16,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
+from click.testing import CliRunner
+from pydantic import ValidationError
 
+from colophon.cli import main
 from colophon.core.enrich import normalize_entry
+from colophon.core.models import InTotoDigest
 from colophon.core.seal import seal_json
 from colophon.core.server import make_server
 from colophon.core.signing import read_pubkey_line, sign_statement, ssh_pubkey_fingerprint
@@ -188,6 +192,35 @@ def harness(tmp_path: Path) -> Harness:
     h.run(["git", "config", "commit.gpgsign", "false"], agent=False)
     h.run(["git", "remote", "add", "origin", "git@github.com:acme/widgets.git"], agent=False)
     return h
+
+
+def test_installed_shims_bake_package_paths(tmp_path: Path) -> None:
+    """Shims must work when sys.executable cannot import colophon on its own."""
+    venv = tmp_path / "bare-venv"
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True)
+    site_dirs = [str(Path(p).resolve()) for p in sys.path if p and Path(p).is_dir()]
+    wrapper = tmp_path / "wrapped-colo"
+    _make_executable(
+        wrapper,
+        f"""#!{venv / "bin" / "python"}
+import site, sys
+for p in {site_dirs!r}:
+    site.addsitedir(p)
+sys.argv = ["colo", "install", "--bin-dir", {str(tmp_path / "shims")!r}]
+from colophon.cli import main
+main()
+""",
+    )
+    env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path)}
+    res = subprocess.run([str(wrapper)], capture_output=True, text=True, env=env)
+    assert res.returncode == 0, res.stderr
+    out = subprocess.run(
+        [str(tmp_path / "shims" / "colo"), "--help"],
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    assert out.returncode == 0, out.stderr
 
 
 def test_human_commit_is_not_recorded(harness: Harness) -> None:
@@ -711,3 +744,15 @@ def test_council_security_invariants(harness: Harness) -> None:
         httpd.shutdown()
         httpd.server_close()
         store.close()
+
+
+def test_pydantic_models_and_schema_command() -> None:
+    runner = CliRunner()
+    for name in ("envelope", "statement", "predicate", "sealed", "entry"):
+        res = runner.invoke(main, ["schema", name])
+        assert res.exit_code == 0
+        doc = json.loads(res.output)
+        assert "properties" in doc
+
+    with pytest.raises(ValidationError):
+        InTotoDigest(sha256="not-a-64-hex-digest")
