@@ -1,0 +1,43 @@
+name: "Colophon Provenance"
+description: "Verify Colophon DSSE agent provenance on GitHub pull requests and issues."
+
+inputs:
+  server-url:
+    description: "Colophon server URL"
+    required: false
+    default: "https://colophon.m-a8f.workers.dev"
+  namespace-key:
+    description: "Optional HMAC-SHA256 namespace secret for private orgs"
+    required: false
+    default: ""
+  label:
+    description: "Optional label to apply when verified agent provenance is found (empty to disable)"
+    required: false
+    default: ""
+  github-token:
+    description: "GitHub token for reading PR commits and applying labels"
+    required: false
+    default: ${{ github.token }}
+
+outputs:
+  attested:
+    description: "true if PR/issue or any commit has a verified Colophon attestation"
+    value: ${{ steps.check.outputs.attested }}
+  verified-commits:
+    description: "Number of verified agent-authored commits in the PR"
+    value: ${{ steps.check.outputs.verified_commits }}
+  total-commits:
+    description: "Total commits inspected"
+    value: ${{ steps.check.outputs.total_commits }}
+
+runs:
+  using: "composite"
+  steps:
+    - id: check
+      shell: bash
+      env:
+        COLOPHON_SERVER_URL: ${{ inputs.server-url }}
+        COLOPHON_NAMESPACE_KEY: ${{ inputs.namespace-key }}
+        COLOPHON_LABEL: ${{ inputs.label }}
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+      run: node "${{ github.action_path }}/index.mjs"
