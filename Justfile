@@ -26,7 +26,7 @@ test-worker:
     cd worker && node --experimental-strip-types --test test/*.test.mjs
 
 serve port="8787":
-    ./bin/agent-ledger serve --port {{ port }}
+    uv run agent-ledger serve --port {{ port }}
 
 worker-dev:
     cd worker && wrangler dev

@@ -71,6 +71,11 @@ CREATE TABLE IF NOT EXISTS commit_aliases (
 );
 
 CREATE INDEX IF NOT EXISTS idx_aliases_new_sha ON commit_aliases(new_sha);
+
+CREATE TABLE IF NOT EXISTS meta (
+    key             TEXT PRIMARY KEY,
+    value           TEXT NOT NULL
+);
 """
 
 _ARTIFACT_SELECT = """
@@ -84,8 +89,8 @@ def default_db_path() -> Path:
     override = os.environ.get("AGENT_LEDGER_DB")
     if override:
         return Path(override).expanduser()
-    xdg_data = os.environ.get("XDG_DATA_HOME")
-    base = Path(xdg_data).expanduser() if xdg_data else Path.home() / ".local" / "share"
+    xdg_state = os.environ.get("XDG_STATE_HOME")
+    base = Path(xdg_state).expanduser() if xdg_state else Path.home() / ".local" / "state"
     return base / "agent-ledger" / "ledger.db"
 
 
@@ -133,6 +138,18 @@ class LedgerDB:
 
     def __exit__(self, *args: object) -> None:
         self.close()
+
+    def get_meta(self, key: str) -> str | None:
+        row = self.conn.execute("SELECT value FROM meta WHERE key = ? LIMIT 1", (key,)).fetchone()
+        return str(row["value"]) if row else None
+
+    def set_meta(self, key: str, value: str) -> None:
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO meta (key, value) VALUES (?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (key, value),
+            )
 
     def upsert_session(self, ctx: AgentContext) -> None:
         now = utc_now()

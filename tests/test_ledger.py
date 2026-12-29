@@ -6,6 +6,7 @@ import json
 import os
 import stat
 import subprocess
+import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -18,7 +19,6 @@ from agent_ledger.server import make_server
 from agent_ledger.signing import read_pubkey_line, ssh_pubkey_fingerprint
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-BIN_CLI = REPO_ROOT / "bin" / "agent-ledger"
 SESSION_ID = "01a2bed0-17d6-73af-a989-4ce2a8ed5504"
 
 
@@ -83,6 +83,7 @@ class Harness:
                 del env[key]
         env["PATH"] = f"{self.shim_dir}:{self.fake_bin}:{env.get('PATH', '')}"
         env["AGENT_LEDGER_DB"] = str(self.db_path)
+        env["AGENT_LEDGER_REMOTE"] = "off"
         env["AGENT_LEDGER_DEBUG"] = "1"
         if agent:
             env.update(
@@ -127,7 +128,7 @@ def harness(tmp_path: Path) -> Harness:
     gh_log = tmp_path / "fake_gh_log.json"
 
     res = subprocess.run(
-        [str(BIN_CLI), "install", "--bin-dir", str(shim_dir)],
+        [sys.executable, "-m", "agent_ledger.cli", "install", "--bin-dir", str(shim_dir)],
         capture_output=True,
         text=True,
         check=True,

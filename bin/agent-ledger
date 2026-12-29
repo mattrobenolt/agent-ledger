@@ -1,7 +1,0 @@
-#!/bin/sh
-ROOT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-if [ -x "$ROOT_DIR/.venv/bin/agent-ledger" ]; then
-  exec "$ROOT_DIR/.venv/bin/agent-ledger" "$@"
-fi
-export PYTHONPATH="$ROOT_DIR/src${PYTHONPATH:+:$PYTHONPATH}"
-exec python3 -m agent_ledger.cli "$@"

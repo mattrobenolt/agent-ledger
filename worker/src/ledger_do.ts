@@ -204,7 +204,11 @@ export class LedgerDO {
         .toArray() as Array<{ id: string; envelope_json: string; ingested_at: string }>;
       if (rows.length === 0) return jsonResponse({ error: "not found" }, 404);
       const r = rows[0];
-      return jsonResponse({ id: r.id, envelope: JSON.parse(r.envelope_json), ingestedAt: r.ingested_at });
+      return jsonResponse(
+        { id: r.id, envelope: JSON.parse(r.envelope_json), ingestedAt: r.ingested_at },
+        200,
+        { "Cache-Control": "public, max-age=31536000, immutable" },
+      );
     }
 
     if (request.method === "POST" && path === "/api/v1/index/retrieve") {
@@ -275,12 +279,13 @@ export class LedgerDO {
   }
 }
 
-function jsonResponse(data: unknown, status = 200): Response {
+function jsonResponse(data: unknown, status = 200, extraHeaders?: Record<string, string>): Response {
   return new Response(JSON.stringify(data, null, 2), {
     status,
     headers: {
       "Content-Type": "application/json; charset=utf-8",
       "Access-Control-Allow-Origin": "*",
+      ...extraHeaders,
     },
   });
 }

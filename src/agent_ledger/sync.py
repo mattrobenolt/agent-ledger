@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import urllib.error
@@ -32,10 +33,61 @@ from .spec import (
 if TYPE_CHECKING:
     from .db import LedgerDB
 
+DEFAULT_REMOTE_URL = "https://agent-ledger.m-a8f.workers.dev"
+
 
 def default_remote_url() -> str | None:
-    url = os.environ.get("AGENT_LEDGER_REMOTE")
-    return url.rstrip("/") if url else None
+    if "AGENT_LEDGER_REMOTE" in os.environ:
+        raw = os.environ["AGENT_LEDGER_REMOTE"].strip()
+        if not raw or raw.lower() in ("off", "none", "local", "0", "false"):
+            return None
+        return raw.rstrip("/")
+    return DEFAULT_REMOTE_URL
+
+
+def detect_github_login() -> str | None:
+    """Detect the authenticated GitHub login via `gh api user`."""
+    gh = shutil.which("gh")
+    if not gh:
+        return None
+    try:
+        res = subprocess.run(
+            [gh, "api", "user", "--jq", ".login"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except OSError, subprocess.SubprocessError:
+        return None
+    login = res.stdout.strip()
+    return login if res.returncode == 0 and login else None
+
+
+def resolve_or_detect_principal(db: LedgerDB | None, pubkey: str) -> str:
+    """Resolve principal from env/config, cached meta, or gh CLI (if key is on GitHub)."""
+    explicit = os.environ.get("AGENT_LEDGER_PRINCIPAL")
+    if explicit:
+        return explicit
+
+    if db is not None:
+        cached = db.get_meta(f"principal:{ssh_pubkey_fingerprint(pubkey)}")
+        if cached:
+            return cached
+
+    base = resolve_principal(pubkey)
+    if base.startswith("github:"):
+        return base
+
+    login = detect_github_login()
+    if login:
+        gh_keys = _fetch_github_pubkeys(login)
+        if pubkey in gh_keys:
+            detected = f"github:{login}"
+            if db is not None:
+                db.set_meta(f"principal:{ssh_pubkey_fingerprint(pubkey)}", detected)
+            return detected
+
+    return base
 
 
 def _http_json(
@@ -110,7 +162,7 @@ def sync_pending(
             "No SSH signing key found. Set AGENT_LEDGER_SIGNING_KEY or git user.signingkey."
         )
     pubkey = read_pubkey_line(key_path)
-    resolved_principal = principal or resolve_principal(pubkey)
+    resolved_principal = principal or resolve_or_detect_principal(db, pubkey)
 
     pending = db.pending_sync(limit=limit)
     if not pending:

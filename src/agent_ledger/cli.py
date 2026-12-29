@@ -16,7 +16,7 @@ from typing import Any
 from .context import AgentContext, detect_context
 from .db import LedgerDB, default_db_path
 from .server import make_server
-from .signing import verify_dsse
+from .signing import read_pubkey_line, resolve_signing_key, ssh_pubkey_fingerprint, verify_dsse
 from .spec import (
     candidate_subject_hashes,
     decode_statement,
@@ -25,10 +25,12 @@ from .spec import (
     subject_hash,
 )
 from .sync import (
+    _fetch_github_pubkeys,
     default_remote_url,
     remote_get_entry,
     remote_lookup,
     remote_session,
+    resolve_or_detect_principal,
     spawn_background_sync,
     sync_pending,
     verify_entry_offline,
@@ -482,6 +484,57 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_doctor(args: argparse.Namespace) -> int:
+    db_path = default_db_path()
+    remote = default_remote_url()
+    key_path = resolve_signing_key()
+    pubkey: str | None = None
+    fp: str | None = None
+    principal: str | None = None
+    github_key_match: bool | None = None
+    remote_ok: bool | None = None
+
+    if key_path:
+        try:
+            pubkey = read_pubkey_line(key_path)
+            fp = ssh_pubkey_fingerprint(pubkey)
+            with LedgerDB(db_path) as db:
+                principal = resolve_or_detect_principal(db, pubkey)
+            if principal.startswith("github:"):
+                github_key_match = pubkey in _fetch_github_pubkeys(principal[7:])
+        except Exception as exc:
+            debug(f"doctor key check failed: {exc}")
+
+    if remote:
+        try:
+            remote_session(remote, "__doctor_probe__", limit=1)
+            remote_ok = True
+        except Exception:
+            remote_ok = False
+
+    info = {
+        "db_path": str(db_path),
+        "remote": remote,
+        "remote_ok": remote_ok,
+        "signing_key": str(key_path) if key_path else None,
+        "fingerprint": fp,
+        "principal": principal,
+        "github_key_match": github_key_match,
+    }
+    if args.json:
+        print(json.dumps(info, indent=2))
+    else:
+        print(f"db:          {db_path}")
+        print(f"remote:      {remote or '(disabled)'} (ok={remote_ok})")
+        print(f"signing_key: {key_path or 'MISSING'}")
+        print(f"fingerprint: {fp or '-'}")
+        print(f"principal:   {principal or '-'}")
+        if github_key_match is not None:
+            print(f"github_key:  {'matched' if github_key_match else 'NOT FOUND on GitHub'}")
+    ok = bool(key_path and pubkey and (remote_ok is not False) and (github_key_match is not False))
+    return 0 if ok else 1
+
+
 def _cmd_status(args: argparse.Namespace) -> int:
     db_path = default_db_path()
     ctx = detect_context()
@@ -763,6 +816,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_serve.add_argument("--port", type=int, default=8787)
     p_serve.add_argument("--db", default="~/.local/share/agent-ledger/public-server.db")
     p_serve.set_defaults(func=_cmd_serve)
+
+    p_doc = sub.add_parser("doctor", help="Check signing key, principal, local DB, and remote")
+    p_doc.add_argument("--json", action="store_true")
+    p_doc.set_defaults(func=_cmd_doctor)
 
     p_status = sub.add_parser("status", help="Show ledger status and active environment")
     p_status.add_argument("--json", action="store_true")
