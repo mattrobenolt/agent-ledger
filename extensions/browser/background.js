@@ -204,12 +204,21 @@ async function verifyEntryCore(entry) {
   }
 
   const predicate = verified.statement.predicate;
+  const rawExt = predicate.ext && typeof predicate.ext === "object" ? predicate.ext : null;
+  const ext = rawExt
+    ? Object.fromEntries(
+        Object.entries(rawExt)
+          .filter(([, v]) => typeof v === "string" || typeof v === "number" || typeof v === "boolean")
+          .slice(0, 8),
+      )
+    : null;
   const result = {
     ok: true,
     id: verified.id,
     ts: typeof predicate.ts === "string" ? predicate.ts : String(predicate.ts),
     ingestedAt: typeof entry.ingestedAt === "string" ? entry.ingestedAt : null,
     sealed: Boolean(predicate.sealed),
+    ext: ext && Object.keys(ext).length > 0 ? ext : null,
     signer: verified.signer,
     keyType: verified.keyType,
     keyIdentity: verified.keyIdentity,
@@ -252,6 +261,7 @@ async function verifyEntryForAuthor(entry, hash, author) {
     ts: core.ts,
     ingestedAt: core.ingestedAt,
     sealed: core.sealed,
+    ext: core.ext,
     signer: core.signer,
     keyType: core.keyType,
     author: authorValid ? login : null,

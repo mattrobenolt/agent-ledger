@@ -693,12 +693,72 @@
     return floatingTooltip;
   }
 
-  function showTooltip(badge, rows) {
+  function shortTimestamp(ts) {
+    if (!ts || typeof ts !== "string") return "";
+    return ts.replace("T", " ").replace(/:\d\dZ$/, " UTC");
+  }
+
+  function shortSigner(signer) {
+    if (!signer || typeof signer !== "string") return "";
+    const clean = signer.replace(/^SHA256:/, "");
+    return clean.length > 12 ? `${clean.slice(0, 7)}…${clean.slice(-4)}` : clean;
+  }
+
+  function showTooltip(badge, entry, author) {
     const tip = ensureFloatingTooltip();
     tip.textContent = "";
-    for (const [k, v] of rows) {
-      appendTooltipRow(tip, k, v);
+
+    const verified = entry.keyMatch === true;
+    const head = document.createElement("div");
+    head.className = verified
+      ? "colophon-tooltip__head colophon-tooltip__head--verified"
+      : "colophon-tooltip__head colophon-tooltip__head--unverified";
+    if (verified && author) {
+      head.textContent = `✓ Verified agent · @${author}`;
+    } else if (verified) {
+      head.textContent = "✓ Verified agent";
+    } else {
+      head.textContent = `Agent-authored (${keyStatusText(entry, author)})`;
     }
+    tip.appendChild(head);
+
+    const ext = entry.ext && typeof entry.ext === "object" ? entry.ext : null;
+    if (ext && Object.keys(ext).length > 0) {
+      const meta = document.createElement("div");
+      meta.className = "colophon-tooltip__meta";
+      const ordered = [];
+      if (ext.agent) ordered.push(["Tool", String(ext.agent)]);
+      if (ext.model) ordered.push(["Model", String(ext.model)]);
+      if (ext.name) ordered.push(["Agent", String(ext.name)]);
+      for (const [k, v] of Object.entries(ext)) {
+        if (k === "agent" || k === "model" || k === "name") continue;
+        ordered.push([k, String(v)]);
+      }
+      for (const [k, v] of ordered) {
+        const row = document.createElement("div");
+        row.className = "colophon-tooltip__kv";
+        const keyEl = document.createElement("span");
+        keyEl.className = "colophon-tooltip__k";
+        keyEl.textContent = k;
+        const valEl = document.createElement("span");
+        valEl.className = "colophon-tooltip__v";
+        valEl.textContent = v;
+        row.append(keyEl, valEl);
+        meta.appendChild(row);
+      }
+      tip.appendChild(meta);
+    }
+
+    const foot = document.createElement("div");
+    foot.className = "colophon-tooltip__foot";
+    const parts = [
+      shortTimestamp(entry.ts || entry.ingestedAt),
+      entry.id ? `entry ${entry.id.slice(0, 8)}` : "",
+      entry.signer ? `key ${shortSigner(entry.signer)}` : "",
+    ].filter(Boolean);
+    foot.textContent = parts.join(" · ");
+    tip.appendChild(foot);
+
     tip.classList.add("colophon-tooltip--visible");
     const rect = badge.getBoundingClientRect();
     const tipRect = tip.getBoundingClientRect();
@@ -718,6 +778,16 @@
     }
   }
 
+  function badgeLabelText(entry, verified) {
+    const ext = entry.ext && typeof entry.ext === "object" ? entry.ext : null;
+    const prefix = verified ? "✓ " : "";
+    if (ext && (ext.agent || ext.model)) {
+      const parts = [ext.agent, ext.model].filter(Boolean).map(String);
+      return `${prefix}${parts.join(" · ")}`;
+    }
+    return `${prefix}Agent-authored`;
+  }
+
   function createBadge(entry, author) {
     const verified = entry.keyMatch === true;
     const badge = document.createElement("span");
@@ -729,38 +799,16 @@
 
     const label = document.createElement("span");
     label.className = "colophon-badge__label";
-    label.textContent = verified ? "✓ Agent-authored" : "Agent-authored";
+    const labelText = badgeLabelText(entry, verified);
+    label.textContent = labelText;
     badge.appendChild(label);
 
-    const ts = entry.ts || entry.ingestedAt || "unknown";
-    const signer = entry.signer || "unknown";
-    const sealed = entry.sealed ? "yes (age)" : "no";
-    const keyText = keyStatusText(entry, author);
-    const rows = [
-      ["entry", (entry.id || "unknown").slice(0, 16) + "…"],
-      ["timestamp", ts],
-      ["signer", signer],
-      ["sealed", sealed],
-      ["key", keyText],
-    ];
-
-    badge.addEventListener("mouseenter", () => showTooltip(badge, rows));
+    badge.addEventListener("mouseenter", () => showTooltip(badge, entry, author));
     badge.addEventListener("mouseleave", hideTooltip);
-    badge.addEventListener("focus", () => showTooltip(badge, rows));
+    badge.addEventListener("focus", () => showTooltip(badge, entry, author));
     badge.addEventListener("blur", hideTooltip);
 
-    badge.setAttribute(
-      "aria-label",
-      [
-        verified ? "Agent-authored" : "Agent-authored (unverified key)",
-        `Entry: ${entry.id || "unknown"}`,
-        `Timestamp: ${ts}`,
-        `Signer: ${signer}`,
-        `Age-sealed: ${sealed}`,
-        `Key: ${keyText}`,
-      ].join(". "),
-    );
-
+    badge.setAttribute("aria-label", labelText);
     return badge;
   }
 
