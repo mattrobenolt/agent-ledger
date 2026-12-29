@@ -79,6 +79,7 @@ def normalize_entry(
         if identity:
             local["signer_identity"] = identity
 
+    entry_ts = str(pred.get("ts") or "") or None
     runtime_search_dirs: list[str] = []
     for module in RUNTIME_MODULES:
         enrichment = module.enrich_entry(
@@ -86,6 +87,7 @@ def normalize_entry(
             agent_type=agent_type,
             deep_enrich=deep_enrich,
             public_only=public_only,
+            entry_ts=entry_ts,
         )
         if enrichment is not None:
             local.update(enrichment.local)

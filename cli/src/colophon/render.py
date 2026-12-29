@@ -125,9 +125,6 @@ def render_who(target: str, records: list[dict[str, Any]]) -> None:
                 tbl.add_row("actor", f"[cyan]{summary}[/cyan] [dim](public)[/dim]")
 
         pi_meta = _as_dict(local.get("pi"))
-        if pi_meta.get("prompt"):
-            tbl.add_row("prompt", f"[italic]{pi_meta['prompt']}[/italic]")
-
         sid = r.get("session")
         if sid:
             color = _session_color(str(sid))
@@ -140,7 +137,8 @@ def render_who(target: str, records: list[dict[str, Any]]) -> None:
         if local.get("signer_identity"):
             tbl.add_row("identity", f"{local['signer_identity']} [dim](allowed_signers)[/dim]")
         if local.get("pi_session_file"):
-            tbl.add_row("pi log", f"[blue]{local['pi_session_file']}[/blue]")
+            line_suffix = f":{pi_meta['line']}" if pi_meta.get("line") else ""
+            tbl.add_row("pi log", f"[blue]{local['pi_session_file']}{line_suffix}[/blue]")
 
         for rel in r.get("related") or []:
             rsid = short_session(str(rel.get("session") or ""))

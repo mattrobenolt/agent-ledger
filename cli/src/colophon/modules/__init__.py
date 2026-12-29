@@ -57,6 +57,7 @@ class RuntimeModule(Protocol):
         agent_type: str | None,
         deep_enrich: bool,
         public_only: bool,
+        entry_ts: str | None = None,
     ) -> RuntimeEnrichment | None: ...
 
     def metadata(self, ctx: AgentContext) -> dict[str, Any]: ...

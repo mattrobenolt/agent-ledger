@@ -6,6 +6,7 @@ import contextlib
 import json
 import os
 from collections.abc import Mapping
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -57,19 +58,30 @@ def find_pi_session_file(session_id: str) -> str | None:
     return None
 
 
-def enrich_session(session_id: str) -> dict[str, Any] | None:
-    """Read local pi session metadata (path, cwd, model, parentSession) from its JSONL log."""
+def _iso_to_epoch(ts: str) -> float | None:
+    if not ts:
+        return None
+    try:
+        return datetime.fromisoformat(ts).timestamp()
+    except ValueError:
+        return None
+
+
+def enrich_session(session_id: str, *, entry_ts: str | None = None) -> dict[str, Any] | None:
+    """Read local pi session metadata and locate the exact JSONL line matching `entry_ts`."""
     path_str = find_pi_session_file(session_id)
     if not path_str:
         return None
     info: dict[str, Any] = {"file": path_str}
+    target_epoch = _iso_to_epoch(entry_ts) if entry_ts else None
+    best_line: int | None = None
+    best_delta = 120.0
+
     with (
         contextlib.suppress(OSError),
         Path(path_str).open(encoding="utf-8", errors="replace") as fh,
     ):
-        for idx, line in enumerate(fh):
-            if idx > 200:
-                break
+        for lineno, line in enumerate(fh, start=1):
             with contextlib.suppress(json.JSONDecodeError):
                 obj = json.loads(line)
                 t = obj.get("type")
@@ -84,22 +96,18 @@ def enrich_session(session_id: str) -> dict[str, Any] | None:
                     provider = obj.get("provider") or ""
                     model = obj["modelId"]
                     info["model"] = f"{provider}/{model}" if provider else model
-                elif t == "message" and "prompt" not in info:
+                elif target_epoch is not None and t == "message":
                     msg = obj.get("message")
-                    if isinstance(msg, dict) and msg.get("role") == "user":
-                        content = msg.get("content")
-                        text = ""
-                        if isinstance(content, str):
-                            text = content
-                        elif isinstance(content, list):
-                            text = " ".join(
-                                str(c.get("text") or "")
-                                for c in content
-                                if isinstance(c, dict) and c.get("type") == "text"
-                            )
-                        cleaned = " ".join(text.split())
-                        if cleaned:
-                            info["prompt"] = cleaned[:100] + "…" if len(cleaned) > 100 else cleaned
+                    if isinstance(msg, dict) and msg.get("role") in ("assistant", "toolResult"):
+                        line_epoch = _iso_to_epoch(str(obj.get("timestamp") or ""))
+                        if line_epoch is not None:
+                            delta = target_epoch - line_epoch
+                            if -5.0 <= delta <= best_delta:
+                                best_delta = abs(delta)
+                                best_line = lineno
+
+    if best_line is not None:
+        info["line"] = best_line
     return info
 
 
@@ -109,11 +117,12 @@ def enrich_entry(
     agent_type: str | None,
     deep_enrich: bool,
     public_only: bool,
+    entry_ts: str | None = None,
 ) -> RuntimeEnrichment | None:
     del deep_enrich
     if public_only or not session_id or agent_type not in (None, "pi"):
         return None
-    meta = enrich_session(session_id)
+    meta = enrich_session(session_id, entry_ts=entry_ts)
     if meta:
         local: dict[str, Any] = {"pi": meta, "pi_session_file": meta["file"]}
         search_dirs = [str(meta["cwd"])] if meta.get("cwd") else []

@@ -32,8 +32,9 @@ def enrich_entry(
     agent_type: str | None,
     deep_enrich: bool,
     public_only: bool,
+    entry_ts: str | None = None,
 ) -> RuntimeEnrichment | None:
-    del session_id, agent_type, deep_enrich, public_only
+    del session_id, agent_type, deep_enrich, public_only, entry_ts
     return None
 
 
