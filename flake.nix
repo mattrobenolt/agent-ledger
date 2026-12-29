@@ -27,6 +27,11 @@
         colophon = self.packages.${final.stdenv.hostPlatform.system}.colophon;
       };
 
+      flake.homeManagerModules = {
+        colophon = import ./nix/home-manager.nix self;
+        default = self.homeManagerModules.colophon;
+      };
+
       perSystem =
         { system, ... }:
         let
