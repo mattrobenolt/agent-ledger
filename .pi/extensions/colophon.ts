@@ -377,11 +377,8 @@ export default function colophonExtension(pi: ExtensionAPI): void {
   pi.registerCommand('colophon', {
     description: 'Show or toggle Colophon settings (public-meta on|off, seal on|off)',
     async handler(args, ctx) {
-      const bin = resolveColoBin();
-      if (!bin) {
-        ctx.ui.notify('colo binary not found on PATH', 'error');
-        return;
-      }
+      const bin = fs.existsSync(coloBin) ? coloBin : 'colo';
+      const env = colophonEnv(ctx);
       const parts = args.trim().split(/\s+/u).filter(Boolean);
       const sub = parts[0] ?? 'status';
 
@@ -394,9 +391,7 @@ export default function colophonExtension(pi: ExtensionAPI): void {
         const cfgKey = sub === 'public-meta' ? 'public_meta' : 'seal';
         const envKey = sub === 'public-meta' ? 'COLOPHON_PUBLIC_META' : 'COLOPHON_SEAL';
         try {
-          await execFileAsync(bin, ['config', 'set', cfgKey, val === 'on' ? 'true' : 'false'], {
-            timeout: 4000,
-          });
+          await runColo(bin, ['config', 'set', cfgKey, val === 'on' ? 'true' : 'false'], env, 4000);
           process.env[envKey] = val === 'on' ? '1' : '0';
           ctx.ui.notify(`Colophon ${sub} set to ${val} (saved to config.toml)`, 'info');
         } catch (err) {
@@ -406,7 +401,7 @@ export default function colophonExtension(pi: ExtensionAPI): void {
       }
 
       try {
-        const { stdout } = await execFileAsync(bin, ['config', 'list'], { timeout: 4000 });
+        const stdout = await runColo(bin, ['config', 'list'], env, 4000);
         ctx.ui.notify(stdout.trim() || 'Colophon active (default settings)', 'info');
       } catch (err) {
         ctx.ui.notify(`Colophon status failed: ${String(err)}`, 'error');
