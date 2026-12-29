@@ -64,8 +64,22 @@ elif args[:2] == ["pr", "merge"]:
     print("Squashed and merged pull request #99")
 elif args[:2] == ["pr", "view"]:
     print(json.dumps({{
+        "number": 99,
+        "id": "PR_kwDO_test99",
         "url": "https://github.com/acme/widgets/pull/99",
+        "title": "Add feature",
+        "state": "MERGED",
+        "author": {{"login": "mattrobenolt"}},
         "mergeCommit": {{"oid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}},
+    }}))
+elif args[:2] == ["issue", "view"]:
+    print(json.dumps({{
+        "number": 42,
+        "id": "I_kwDO_test42",
+        "url": "https://github.com/acme/widgets/issues/42",
+        "title": "Fix flaky test",
+        "state": "OPEN",
+        "author": {{"login": "mattrobenolt"}},
     }}))
 """
 
@@ -411,6 +425,10 @@ def test_gh_pr_squash_merge_bridges_commit_to_pr(harness: Harness) -> None:
         assert len(who) >= 1
         assert who[0]["session"] == SESSION_ID
         assert who[0]["verified"] is True
+        # Client-side same-signer traversal follows squashed_from back to the PR entry
+        assert len(who[0].get("related", [])) == 1
+        assert who[0]["related"][0]["relation"] == "squashed_from"
+        assert who[0]["related"][0]["session"] == SESSION_ID
     finally:
         httpd.shutdown()
         httpd.server_close()
