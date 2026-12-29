@@ -1,6 +1,6 @@
 # Threat Model
 
-This document defines the privacy, integrity, and trust boundaries of Agent Ledger.
+This document defines the privacy, integrity, and trust boundaries of Colophon.
 
 ## Actors
 
@@ -34,7 +34,7 @@ This document defines the privacy, integrity, and trust boundaries of Agent Ledg
 
 **Risk**: Unsalted `SHA-256` of sequential identifiers such as `github:pr:org/private-repo#1..10000` is a public membership test, not confidential hashing. A hit returns the DSSE envelope containing the signer public key, which can be matched to a GitHub account, and reveals that PR number N has an attestation.
 
-**Mitigation**: Immutable high-entropy identifiers (`git:commit:<sha>`, GitHub GraphQL node IDs, Linear UUIDs) are preferred. For private namespaces that require probing resistance, clients can key hashes with `HMAC-SHA256` using a shared secret (`AGENT_LEDGER_NAMESPACE_KEY`).
+**Mitigation**: Immutable high-entropy identifiers (`git:commit:<sha>`, GitHub GraphQL node IDs, Linear UUIDs) are preferred. For private namespaces that require probing resistance, clients can key hashes with `HMAC-SHA256` using a shared secret (`COLOPHON_NAMESPACE_KEY`).
 
 ### 4. Session correlation and `age` sealing limits
 

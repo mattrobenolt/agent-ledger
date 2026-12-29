@@ -25,7 +25,7 @@ class AgentContext:
             parts.append(f"name={self.agent_name}")
         if self.model:
             parts.append(f"model={self.model}")
-        return f"<!-- agent-ledger: {' '.join(parts)} -->"
+        return f"<!-- colophon: {' '.join(parts)} -->"
 
 
 def detect_context(env: dict[str, str] | None = None) -> AgentContext | None:
@@ -39,7 +39,7 @@ def detect_context(env: dict[str, str] | None = None) -> AgentContext | None:
     agent = e.get("AI_AGENT") or (
         "pi" if e.get("PI_SESSION_ID") else "claude" if e.get("CLAUDE_SESSION_ID") else "agent"
     )
-    agent_name = e.get("AGENT_LEDGER_NAME") or e.get("PI_PEER_NAME") or e.get("AGENT_NAME") or None
+    agent_name = e.get("COLOPHON_NAME") or e.get("PI_PEER_NAME") or e.get("AGENT_NAME") or None
     model = e.get("PI_MODEL") or e.get("AGENT_MODEL") or None
     provider = e.get("PI_PROVIDER") or e.get("AGENT_PROVIDER") or None
     session_file = e.get("PI_SESSION_FILE") or e.get("AGENT_SESSION_FILE") or None

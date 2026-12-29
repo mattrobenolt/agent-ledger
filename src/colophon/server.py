@@ -1,4 +1,4 @@
-"""Local reference HTTP server implementing the opaque Rekor-shaped Agent Ledger v1 API."""
+"""Local reference HTTP server implementing the opaque Rekor-shaped Colophon v1 API."""
 
 from __future__ import annotations
 

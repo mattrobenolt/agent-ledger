@@ -1,9 +1,15 @@
 /**
- * Pure WebCrypto OpenSSH SSHSIG (v1) verifier for Cloudflare Workers & Node 24+.
- * Supports ssh-ed25519 and ssh-rsa (rsa-sha2-512 / rsa-sha2-256).
+ * Pure WebCrypto signature verifiers for Colophon (Cloudflare Workers & Node 24+).
+ *
+ * CNSA 2.0-aligned algorithm floor (P-256 and RSA < 3072 explicitly rejected):
+ * - OpenSSH SSHSIG: ssh-ed25519, ecdsa-sha2-nistp384, ecdsa-sha2-nistp521,
+ *                   ssh-rsa (>= 3072-bit) with rsa-sha2-512 / rsa-sha2-256
+ * - Post-quantum (FIPS 204 via WebCrypto `webcrypto_modern_algorithms`):
+ *                   ML-DSA-65, ML-DSA-87
  */
 
 const MAGIC = new TextEncoder().encode("SSHSIG");
+const MIN_RSA_MODULUS_BYTES = 384; // 3072 bits
 
 class Reader {
   private readonly buf: Uint8Array;
@@ -91,6 +97,16 @@ function stripLeadingZero(bytes: Uint8Array): Uint8Array {
   return bytes.subarray(i);
 }
 
+function leftPad(bytes: Uint8Array, size: number): Uint8Array {
+  const trimmed = stripLeadingZero(bytes);
+  if (trimmed.byteLength > size) {
+    throw new Error("integer exceeds target coordinate size");
+  }
+  const out = new Uint8Array(size);
+  out.set(trimmed, size - trimmed.byteLength);
+  return out;
+}
+
 function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
   if (a.byteLength !== b.byteLength) return false;
   let diff = 0;
@@ -114,6 +130,11 @@ export async function sshPubkeyFingerprint(pubkeyLine: string): Promise<string> 
   return `SHA256:${bytesToBase64(digest).replace(/=+$/, "")}`;
 }
 
+export async function bytesFingerprint(raw: Uint8Array): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", raw));
+  return `SHA256:${bytesToBase64(digest).replace(/=+$/, "")}`;
+}
+
 export function canonicalJson(value: unknown): string {
   if (value === null || typeof value !== "object") {
     return JSON.stringify(value);
@@ -132,6 +153,21 @@ export async function sha256Hex(input: string | Uint8Array): Promise<string> {
   return Array.from(digest)
     .map((b) => b.toString(16).padStart(2, "0"))
     .join("");
+}
+
+export async function verifyMlDsa(params: {
+  alg: "ML-DSA-65" | "ML-DSA-87";
+  spkiB64: string;
+  sigBytes: Uint8Array;
+  message: Uint8Array;
+}): Promise<boolean> {
+  try {
+    const spki = base64ToBytes(params.spkiB64);
+    const key = await crypto.subtle.importKey("spki", spki, params.alg, false, ["verify"]);
+    return await crypto.subtle.verify(params.alg, key, params.sigBytes, params.message);
+  } catch {
+    return false;
+  }
 }
 
 export async function verifySshSig(params: {
@@ -184,12 +220,10 @@ export async function verifySshSig(params: {
     encodeString(msgHash),
   );
 
-  // Parse signature blob: string sigType, string sigBytes
   const sr = new Reader(sigBlob);
   const sigType = sr.readUtf8();
   const sigBytes = sr.readString();
 
-  // Parse public key blob
   const pr = new Reader(sigPubkeyBlob);
   const pkType = pr.readUtf8();
 
@@ -201,9 +235,46 @@ export async function verifySshSig(params: {
     return crypto.subtle.verify("Ed25519", cryptoKey, sigBytes, signedData);
   }
 
+  // P-384 and P-521 only (P-256 explicitly excluded per CNSA 2.0 floor).
+  if (
+    (pkType === "ecdsa-sha2-nistp384" && sigType === "ecdsa-sha2-nistp384") ||
+    (pkType === "ecdsa-sha2-nistp521" && sigType === "ecdsa-sha2-nistp521")
+  ) {
+    const curveId = pr.readUtf8();
+    const qBytes = pr.readString(); // uncompressed SEC1 point 0x04 || x || y
+    const isP384 = pkType === "ecdsa-sha2-nistp384";
+    const expectedCurve = isP384 ? "nistp384" : "nistp521";
+    const coordSize = isP384 ? 48 : 66;
+    if (curveId !== expectedCurve || qBytes.byteLength !== 1 + 2 * coordSize || qBytes[0] !== 0x04) {
+      return false;
+    }
+
+    const ecSigReader = new Reader(sigBytes);
+    const rBytes = leftPad(ecSigReader.readString(), coordSize);
+    const sBytes = leftPad(ecSigReader.readString(), coordSize);
+    const ieeeP1363Sig = concatBytes(rBytes, sBytes);
+
+    const cryptoKey = await crypto.subtle.importKey(
+      "raw",
+      qBytes,
+      { name: "ECDSA", namedCurve: isP384 ? "P-384" : "P-521" },
+      false,
+      ["verify"],
+    );
+    return crypto.subtle.verify(
+      { name: "ECDSA", hash: isP384 ? "SHA-384" : "SHA-512" },
+      cryptoKey,
+      ieeeP1363Sig,
+      signedData,
+    );
+  }
+
   if (pkType === "ssh-rsa" && (sigType === "rsa-sha2-512" || sigType === "rsa-sha2-256")) {
     const eBytes = stripLeadingZero(pr.readString());
     const nBytes = stripLeadingZero(pr.readString());
+    if (nBytes.byteLength < MIN_RSA_MODULUS_BYTES) {
+      return false; // Reject RSA < 3072 bits
+    }
     const rsaHash = sigType === "rsa-sha2-512" ? "SHA-512" : "SHA-256";
     const jwk: JsonWebKey = {
       kty: "RSA",

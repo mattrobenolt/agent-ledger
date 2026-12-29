@@ -62,7 +62,7 @@ def extract_flag_value(
 
 
 def _append_comment(body: str, marker: str) -> str:
-    if "<!-- agent-ledger:" in body:
+    if "<!-- colophon:" in body:
         return body
     if not body:
         return marker
@@ -78,7 +78,7 @@ def _write_temp_body(src: str, marker: str) -> str:
 
 
 def inject_attribution_comment(argv: list[str], ctx: AgentContext) -> tuple[list[str], list[str]]:
-    if os.environ.get("AGENT_LEDGER_INJECT_COMMENT", "1") == "0":
+    if os.environ.get("COLOPHON_INJECT_COMMENT", "1") == "0":
         return list(argv), []
 
     marker = ctx.html_comment()
@@ -153,10 +153,10 @@ def _record_pr_merge(real_gh: str, args: list[str], ctx: AgentContext) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     args = argv if argv is not None else sys.argv[1:]
-    shim_dir = os.environ.get("AGENT_LEDGER_SHIM_DIR")
-    real_gh = os.environ.get("AGENT_LEDGER_REAL_GH") or find_real_binary("gh", exclude_dir=shim_dir)
+    shim_dir = os.environ.get("COLOPHON_SHIM_DIR")
+    real_gh = os.environ.get("COLOPHON_REAL_GH") or find_real_binary("gh", exclude_dir=shim_dir)
     if not real_gh:
-        sys.stderr.write("agent-ledger: could not find real gh binary on PATH\n")
+        sys.stderr.write("colo: could not find real gh binary on PATH\n")
         return 127
 
     ctx = detect_context()

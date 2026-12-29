@@ -17,7 +17,7 @@ if TYPE_CHECKING:
 
 
 def _extra_recipients() -> list[str]:
-    raw = os.environ.get("AGENT_LEDGER_RECIPIENTS", "").strip()
+    raw = os.environ.get("COLOPHON_RECIPIENTS", "").strip()
     if not raw:
         return []
     return [line.strip() for line in raw.splitlines() if line.strip()]
@@ -39,10 +39,10 @@ def record_attestation(
     key_path = signing_key or resolve_signing_key()
     if not key_path:
         raise RuntimeError(
-            "No SSH signing key found. Set AGENT_LEDGER_SIGNING_KEY or git user.signingkey."
+            "No SSH signing key found. Set COLOPHON_SIGNING_KEY or git user.signingkey."
         )
 
-    should_seal = seal if seal is not None else (os.environ.get("AGENT_LEDGER_SEAL") == "1")
+    should_seal = seal if seal is not None else (os.environ.get("COLOPHON_SEAL") == "1")
     sealed_blob: str | None = None
     public_session: str | None = ctx.session_id
 
@@ -63,7 +63,7 @@ def record_attestation(
         public_session = None
 
     public_ext = dict(ext) if ext else {}
-    if not should_seal and os.environ.get("AGENT_LEDGER_PUBLIC_META") == "1":
+    if not should_seal and os.environ.get("COLOPHON_PUBLIC_META") == "1":
         public_ext.setdefault("agent", ctx.agent)
         if ctx.model:
             public_ext.setdefault("model", ctx.model)

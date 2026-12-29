@@ -19,8 +19,8 @@ _GITHUB_URL_RE = re.compile(
 
 
 def debug(message: str) -> None:
-    if os.environ.get("AGENT_LEDGER_DEBUG") == "1":
-        sys.stderr.write(f"agent-ledger: {message}\n")
+    if os.environ.get("COLOPHON_DEBUG") == "1":
+        sys.stderr.write(f"colo: {message}\n")
 
 
 def find_real_binary(name: str, *, exclude_dir: str | None = None) -> str | None:

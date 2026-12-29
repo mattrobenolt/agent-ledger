@@ -37,7 +37,7 @@ _EMPTY_SHA = "0" * 40
 
 def _resolve_target_hashes(target: str) -> tuple[list[str], dict[str, str] | None]:
     """Return (candidate 64-hex blind hashes, optional local git enrichment)."""
-    real_git = find_real_binary("git", exclude_dir=os.environ.get("AGENT_LEDGER_SHIM_DIR"))
+    real_git = find_real_binary("git", exclude_dir=os.environ.get("COLOPHON_SHIM_DIR"))
     if real_git and ":" not in target and "#" not in target and not target.startswith("http"):
         resolved = git_output(real_git, ["rev-parse", "--verify", f"{target}^{{commit}}"])
         if resolved:
@@ -134,7 +134,7 @@ def _cmd_attest(args: argparse.Namespace) -> int:
     if ctx is None:
         if not args.session:
             sys.stderr.write(
-                "agent-ledger: no active agent session (pass --session or set PI_SESSION_ID)\n"
+                "colo: no active agent session (pass --session or set PI_SESSION_ID)\n"
             )
             return 1
         ctx = AgentContext(
@@ -179,7 +179,7 @@ def _cmd_sync(args: argparse.Namespace) -> int:
     remote = args.remote or default_remote_url()
     if not remote:
         if not args.quiet:
-            sys.stderr.write("agent-ledger: remote sync is disabled (pass --remote URL)\n")
+            sys.stderr.write("colo: remote sync is disabled (pass --remote URL)\n")
         return 1
     with LedgerDB() as db:
         stats = sync_pending(db, remote_url=remote, limit=args.limit)
@@ -295,7 +295,7 @@ def _cmd_inspect(args: argparse.Namespace) -> int:
         if entry is None:
             remote = args.remote or default_remote_url()
             if not remote:
-                sys.stderr.write("agent-ledger: entry not in local cache and remote is disabled\n")
+                sys.stderr.write("colo: entry not in local cache and remote is disabled\n")
                 return 1
             entry = remote_get_entry(remote, target.lower())
             source = "remote"
@@ -351,7 +351,7 @@ def _cmd_verify(args: argparse.Namespace) -> int:
     else:
         remote = args.remote or default_remote_url()
         if not remote:
-            sys.stderr.write("agent-ledger: pass --remote URL or a local DSSE JSON file path\n")
+            sys.stderr.write("colo: pass --remote URL or a local DSSE JSON file path\n")
             return 1
         entry = remote_get_entry(remote, target)
 
@@ -433,9 +433,9 @@ def _resolve_blame_agents(
 
 
 def _cmd_blame(args: argparse.Namespace) -> int:
-    real_git = find_real_binary("git", exclude_dir=os.environ.get("AGENT_LEDGER_SHIM_DIR"))
+    real_git = find_real_binary("git", exclude_dir=os.environ.get("COLOPHON_SHIM_DIR"))
     if not real_git:
-        sys.stderr.write("agent-ledger: git not found on PATH\n")
+        sys.stderr.write("colo: git not found on PATH\n")
         return 127
 
     cmd = [real_git, "blame", "--porcelain"]
@@ -484,7 +484,7 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     db_path = Path(args.db).expanduser()
     httpd, store = make_server(args.host, args.port, db_path)
     print(
-        f"agent-ledger server listening on http://{args.host}:{args.port} (db={db_path})",
+        f"colo server listening on http://{args.host}:{args.port} (db={db_path})",
         flush=True,
     )
     try:
@@ -581,7 +581,7 @@ def _cmd_install(args: argparse.Namespace) -> int:
     gh_shim = _render_gh_shim(bin_dir=bin_dir, src_dir=src_dir, python_bin=python_bin)
     cli_shim = _render_cli_shim(src_dir=src_dir, python_bin=python_bin)
 
-    for name, content in [("git", git_shim), ("gh", gh_shim), ("agent-ledger", cli_shim)]:
+    for name, content in [("git", git_shim), ("gh", gh_shim), ("colo", cli_shim)]:
         dest = bin_dir / name
         dest.write_text(content, encoding="utf-8")
         dest.chmod(dest.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
@@ -592,7 +592,7 @@ def _cmd_install(args: argparse.Namespace) -> int:
 
 def _render_git_shim(*, bin_dir: Path, src_dir: Path, python_bin: str) -> str:
     return f"""#!/bin/sh
-# agent-ledger git shim (fast-path in sh, delegates mutating commands to Python)
+# colo git shim (fast-path in sh, delegates mutating commands to Python)
 set -e
 SHIM_DIR="{bin_dir}"
 
@@ -608,12 +608,12 @@ IFS="$_old_ifs"
 
 REAL_GIT=$(PATH="$_new_path" command -v git 2>/dev/null || true)
 if [ -z "$REAL_GIT" ]; then
-  echo "agent-ledger: real git not found on PATH" >&2
+  echo "colo: real git not found on PATH" >&2
   exit 127
 fi
 export PATH="$_new_path"
 
-if [ "${{_AGENT_LEDGER_ACTIVE:-}}" = "1" ] || ( [ -z "${{PI_SESSION_ID:-}}" ] \
+if [ "${{_COLOPHON_ACTIVE:-}}" = "1" ] || ( [ -z "${{PI_SESSION_ID:-}}" ] \
   && [ -z "${{AGENT_SESSION_ID:-}}" ] && [ -z "${{CLAUDE_SESSION_ID:-}}" ] ); then
   exec "$REAL_GIT" "$@"
 fi
@@ -643,11 +643,11 @@ done
 
 case "$_sub" in
   commit|cherry-pick|merge|rebase|revert|am)
-    export _AGENT_LEDGER_ACTIVE=1
-    export AGENT_LEDGER_SHIM_DIR="$SHIM_DIR"
-    export AGENT_LEDGER_REAL_GIT="$REAL_GIT"
+    export _COLOPHON_ACTIVE=1
+    export COLOPHON_SHIM_DIR="$SHIM_DIR"
+    export COLOPHON_REAL_GIT="$REAL_GIT"
     export PYTHONPATH="{src_dir}${{PYTHONPATH:+:$PYTHONPATH}}"
-    exec "{python_bin}" -m agent_ledger.git_shim "$@"
+    exec "{python_bin}" -m colophon.git_shim "$@"
     ;;
   *)
     exec "$REAL_GIT" "$@"
@@ -658,7 +658,7 @@ esac
 
 def _render_gh_shim(*, bin_dir: Path, src_dir: Path, python_bin: str) -> str:
     return f"""#!/bin/sh
-# agent-ledger gh shim (fast-path in sh, delegates issue/pr writes to Python)
+# colo gh shim (fast-path in sh, delegates issue/pr writes to Python)
 set -e
 SHIM_DIR="{bin_dir}"
 
@@ -674,12 +674,12 @@ IFS="$_old_ifs"
 
 REAL_GH=$(PATH="$_new_path" command -v gh 2>/dev/null || true)
 if [ -z "$REAL_GH" ]; then
-  echo "agent-ledger: real gh not found on PATH" >&2
+  echo "colo: real gh not found on PATH" >&2
   exit 127
 fi
 export PATH="$_new_path"
 
-if [ "${{_AGENT_LEDGER_ACTIVE:-}}" = "1" ] || ( [ -z "${{PI_SESSION_ID:-}}" ] \
+if [ "${{_COLOPHON_ACTIVE:-}}" = "1" ] || ( [ -z "${{PI_SESSION_ID:-}}" ] \
   && [ -z "${{AGENT_SESSION_ID:-}}" ] && [ -z "${{CLAUDE_SESSION_ID:-}}" ] ); then
   exec "$REAL_GH" "$@"
 fi
@@ -711,11 +711,11 @@ done
 
 case "${{_w1}}:${{_w2}}" in
   issue:create|issue:comment|pr:create|pr:comment|pr:review|pr:merge)
-    export _AGENT_LEDGER_ACTIVE=1
-    export AGENT_LEDGER_SHIM_DIR="$SHIM_DIR"
-    export AGENT_LEDGER_REAL_GH="$REAL_GH"
+    export _COLOPHON_ACTIVE=1
+    export COLOPHON_SHIM_DIR="$SHIM_DIR"
+    export COLOPHON_REAL_GH="$REAL_GH"
     export PYTHONPATH="{src_dir}${{PYTHONPATH:+:$PYTHONPATH}}"
-    exec "{python_bin}" -m agent_ledger.gh_shim "$@"
+    exec "{python_bin}" -m colophon.gh_shim "$@"
     ;;
   *)
     exec "$REAL_GH" "$@"
@@ -727,21 +727,19 @@ esac
 def _render_cli_shim(*, src_dir: Path, python_bin: str) -> str:
     return f"""#!/bin/sh
 export PYTHONPATH="{src_dir}${{PYTHONPATH:+:$PYTHONPATH}}"
-exec "{python_bin}" -m agent_ledger.cli "$@"
+exec "{python_bin}" -m colophon.cli "$@"
 """
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(
-        prog="agent-ledger", description="Tool-agnostic agent attribution ledger"
-    )
+    p = argparse.ArgumentParser(prog="colo", description="Tool-agnostic agent attribution ledger")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     p_who = sub.add_parser("who", help="Look up which agent session created an artifact")
     p_who.add_argument(
         "target", help="Commit SHA/rev, GitHub URL, owner/repo#num, opaque URI, or 64-hex hash"
     )
-    p_who.add_argument("--remote", help="Remote public ledger URL (default: $AGENT_LEDGER_REMOTE)")
+    p_who.add_argument("--remote", help="Remote public ledger URL (default: $COLOPHON_REMOTE)")
     p_who.add_argument(
         "--remote-only", action="store_true", help="Bypass local cache and query the remote ledger"
     )
@@ -765,7 +763,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_att.set_defaults(func=_cmd_attest)
 
     p_sync = sub.add_parser("sync", help="Flush unsynced DSSE entries from the local outbox")
-    p_sync.add_argument("--remote", help="Remote ledger URL (default: $AGENT_LEDGER_REMOTE)")
+    p_sync.add_argument("--remote", help="Remote ledger URL (default: $COLOPHON_REMOTE)")
     p_sync.add_argument("--limit", type=int, default=100)
     p_sync.add_argument("--quiet", action="store_true")
     p_sync.add_argument("--json", action="store_true")
@@ -778,7 +776,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_sess = sub.add_parser("session", help="Show everything a session created")
     p_sess.add_argument("session_id", help="Full or prefix session ID")
-    p_sess.add_argument("--remote", help="Remote public ledger URL (default: $AGENT_LEDGER_REMOTE)")
+    p_sess.add_argument("--remote", help="Remote public ledger URL (default: $COLOPHON_REMOTE)")
     p_sess.add_argument("--json", action="store_true")
     p_sess.set_defaults(func=_cmd_session)
 
@@ -792,7 +790,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Fetch an opaque entry by ID and enrich it locally (signer, pi session, git commit)",
     )
     p_ins.add_argument("entry", help="Entry ID (64-hex or prefix) or local DSSE JSON file")
-    p_ins.add_argument("--remote", help="Remote public ledger URL (default: $AGENT_LEDGER_REMOTE)")
+    p_ins.add_argument("--remote", help="Remote public ledger URL (default: $COLOPHON_REMOTE)")
     p_ins.add_argument(
         "--remote-only", action="store_true", help="Bypass local cache and fetch from remote"
     )
@@ -806,7 +804,7 @@ def build_parser() -> argparse.ArgumentParser:
         "verify", help="Independently verify a DSSE entry's signature and optional GitHub key"
     )
     p_ver.add_argument("entry", help="Entry ID (64-hex) or path to a local DSSE JSON file")
-    p_ver.add_argument("--remote", help="Remote public ledger URL (default: $AGENT_LEDGER_REMOTE)")
+    p_ver.add_argument("--remote", help="Remote public ledger URL (default: $COLOPHON_REMOTE)")
     p_ver.add_argument("--github-user", help="Verify signing key belongs to this GitHub username")
     p_ver.add_argument("--json", action="store_true")
     p_ver.set_defaults(func=_cmd_verify)
@@ -822,7 +820,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_serve = sub.add_parser("serve", help="Run a local reference public ledger HTTP server")
     p_serve.add_argument("--host", default="127.0.0.1")
     p_serve.add_argument("--port", type=int, default=8787)
-    p_serve.add_argument("--db", default="~/.local/state/agent-ledger/public-server.db")
+    p_serve.add_argument("--db", default="~/.local/state/colophon/public-server.db")
     p_serve.set_defaults(func=_cmd_serve)
 
     p_doc = sub.add_parser("doctor", help="Check signing key, principal, local DB, and remote")
@@ -833,9 +831,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_status.add_argument("--json", action="store_true")
     p_status.set_defaults(func=_cmd_status)
 
-    p_install = sub.add_parser(
-        "install", help="Install git, gh, and agent-ledger shims into a bin dir"
-    )
+    p_install = sub.add_parser("install", help="Install git, gh, and colo shims into a bin dir")
     p_install.add_argument(
         "--bin-dir", default="~/.pi/agent/bin", help="Target directory (default: ~/.pi/agent/bin)"
     )

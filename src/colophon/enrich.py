@@ -64,7 +64,7 @@ def enrich_signer_from_allowed_signers(pubkey_line: str) -> str | None:
         return None
     target_key = f"{parts[0]} {parts[1]}"
 
-    real_git = find_real_binary("git", exclude_dir=os.environ.get("AGENT_LEDGER_SHIM_DIR"))
+    real_git = find_real_binary("git", exclude_dir=os.environ.get("COLOPHON_SHIM_DIR"))
     cfg_path = (
         git_output(real_git, ["config", "--get", "gpg.ssh.allowedsignersfile"])
         if real_git
@@ -106,7 +106,7 @@ def reverse_match_git_commit(
     target_hashes: set[str], *, search_dirs: list[str]
 ) -> dict[str, str] | None:
     """Scan recent commits in local git repos to match a blind `git:commit:<sha>` hash."""
-    real_git = find_real_binary("git", exclude_dir=os.environ.get("AGENT_LEDGER_SHIM_DIR"))
+    real_git = find_real_binary("git", exclude_dir=os.environ.get("COLOPHON_SHIM_DIR"))
     if not real_git or not target_hashes:
         return None
 

@@ -8,7 +8,12 @@
  * - No server-side relation traversal (clients traverse same-signer relations locally).
  */
 
-import { validateAndVerifyDsse, type DsseEnvelope } from "./dsse.ts";
+import {
+  SSHSIG_NAMESPACE,
+  SUPPORTED_ALGORITHMS,
+  validateAndVerifyDsse,
+  type DsseEnvelope,
+} from "./dsse.ts";
 
 export interface Env {
   LEDGER: DurableObjectNamespace;
@@ -148,18 +153,41 @@ export class LedgerDO {
       return jsonResponse({ ok: rejected.length === 0, accepted, rejected }, status);
     }
 
+    if (request.method === "GET" && path === "/api/v1/info") {
+      return jsonResponse({
+        service: "colophon",
+        version: 1,
+        namespace: SSHSIG_NAMESPACE,
+        algorithms: SUPPORTED_ALGORITHMS,
+      });
+    }
+
     if (request.method === "GET" && path.startsWith("/api/v1/log/entries/")) {
       const id = decodeURIComponent(path.slice("/api/v1/log/entries/".length)).toLowerCase();
       const rows = this.sql
         .exec("SELECT id, envelope_json, ingested_at FROM entries WHERE id = ? LIMIT 1", id)
         .toArray() as Array<{ id: string; envelope_json: string; ingested_at: string }>;
-      if (rows.length === 0) return jsonResponse({ error: "not found" }, 404);
-      const r = rows[0];
-      return jsonResponse(
-        { id: r.id, envelope: JSON.parse(r.envelope_json), ingestedAt: r.ingested_at },
-        200,
-        { "Cache-Control": "public, max-age=31536000, immutable" },
-      );
+      if (rows.length > 0) {
+        const r = rows[0];
+        return jsonResponse(
+          { id: r.id, envelope: JSON.parse(r.envelope_json), ingestedAt: r.ingested_at },
+          200,
+          { "Cache-Control": "public, max-age=31536000, immutable" },
+        );
+      }
+      // Fallback to immutable R2 archive if evicted from DO SQLite
+      if (this.env.ARCHIVE && HEX64.test(id)) {
+        const obj = await this.env.ARCHIVE.get(`v1/entries/${id}.json`);
+        if (obj) {
+          const envelope = (await obj.json()) as DsseEnvelope;
+          return jsonResponse(
+            { id, envelope, ingestedAt: obj.uploaded.toISOString() },
+            200,
+            { "Cache-Control": "public, max-age=31536000, immutable" },
+          );
+        }
+      }
+      return jsonResponse({ error: "not found" }, 404);
     }
 
     if (request.method === "POST" && path === "/api/v1/index/retrieve") {

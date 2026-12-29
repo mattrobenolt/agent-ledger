@@ -14,8 +14,8 @@ from .util import parse_github_url
 
 IN_TOTO_STATEMENT_TYPE = "https://in-toto.io/Statement/v1"
 IN_TOTO_PAYLOAD_TYPE = "application/vnd.in-toto+json"
-PREDICATE_TYPE_V1 = "https://agent-ledger.dev/provenance/v1"
-SSHSIG_NAMESPACE = "agent-ledger"
+PREDICATE_TYPE_V1 = "https://colophon.dev/provenance/v1"
+SSHSIG_NAMESPACE = "colophon"
 
 _HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 _REPO_REF_RE = re.compile(r"^(?P<repo>[^/\s]+/[^#\s]+)#(?P<num>\d+)(?::(?P<frag>[^\s]+))?$")
@@ -23,7 +23,7 @@ _REPO_REF_RE = re.compile(r"^(?P<repo>[^/\s]+/[^#\s]+)#(?P<num>\d+)(?::(?P<frag>
 
 def subject_hash(subject_uri: str) -> str:
     """Return the 64-hex digest for a canonical subject URI (HMAC if namespace key is set)."""
-    ns_key = os.environ.get("AGENT_LEDGER_NAMESPACE_KEY")
+    ns_key = os.environ.get("COLOPHON_NAMESPACE_KEY")
     raw = subject_uri.encode("utf-8")
     if ns_key:
         return hmac.new(ns_key.encode("utf-8"), raw, hashlib.sha256).hexdigest()

@@ -1,8 +1,8 @@
 {
-  "name": "agent-ledger",
+  "name": "colophon",
   "main": "src/index.ts",
-  "compatibility_date": "2026-05-03",
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_date": "2026-10-01",
+  "compatibility_flags": ["nodejs_compat", "webcrypto_modern_algorithms"],
   "durable_objects": {
     "bindings": [
       { "name": "LEDGER", "class_name": "LedgerDO" }
@@ -17,7 +17,7 @@
   "r2_buckets": [
     {
       "binding": "ARCHIVE",
-      "bucket_name": "agent-ledger-archive"
+      "bucket_name": "colophon-archive"
     }
   ]
 }

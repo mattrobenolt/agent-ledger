@@ -1,4 +1,4 @@
-"""End-to-end tests for agent-ledger shims, opaque DSSE cache/outbox, and CLI."""
+"""End-to-end tests for colo shims, opaque DSSE cache/outbox, and CLI."""
 
 from __future__ import annotations
 
@@ -17,11 +17,11 @@ from pathlib import Path
 
 import pytest
 
-from agent_ledger.enrich import normalize_entry
-from agent_ledger.seal import seal_json
-from agent_ledger.server import make_server
-from agent_ledger.signing import read_pubkey_line, sign_statement, ssh_pubkey_fingerprint
-from agent_ledger.spec import build_statement, subject_hash
+from colophon.enrich import normalize_entry
+from colophon.seal import seal_json
+from colophon.server import make_server
+from colophon.signing import read_pubkey_line, sign_statement, ssh_pubkey_fingerprint
+from colophon.spec import build_statement, subject_hash
 
 SESSION_ID = "01a2bed0-17d6-73af-a989-4ce2a8ed5504"
 
@@ -87,10 +87,10 @@ class Harness:
             if key.startswith(("PI_", "AGENT_", "CLAUDE_")) or key == "AI_AGENT":
                 del env[key]
         env["PATH"] = f"{self.shim_dir}:{self.fake_bin}:{env.get('PATH', '')}"
-        env["AGENT_LEDGER_DB"] = str(self.db_path)
-        env["AGENT_LEDGER_REMOTE"] = "off"
-        env["AGENT_LEDGER_SIGNING_KEY"] = str(self.key_path)
-        env["AGENT_LEDGER_DEBUG"] = "1"
+        env["COLOPHON_DB"] = str(self.db_path)
+        env["COLOPHON_REMOTE"] = "off"
+        env["COLOPHON_SIGNING_KEY"] = str(self.key_path)
+        env["COLOPHON_DEBUG"] = "1"
         if agent:
             env.update(
                 {
@@ -141,7 +141,7 @@ def harness(tmp_path: Path) -> Harness:
     signer_fp = ssh_pubkey_fingerprint(read_pubkey_line(key_path))
 
     res = subprocess.run(
-        [sys.executable, "-m", "agent_ledger.cli", "install", "--bin-dir", str(shim_dir)],
+        [sys.executable, "-m", "colophon.cli", "install", "--bin-dir", str(shim_dir)],
         capture_output=True,
         text=True,
         check=True,
@@ -173,7 +173,7 @@ def test_human_commit_is_not_recorded(harness: Harness) -> None:
     harness.run(["git", "add", "README.md"], agent=False)
     harness.run(["git", "commit", "-m", "human init"], agent=False)
 
-    res = harness.run(["agent-ledger", "who", "HEAD", "--json"], agent=False, check=False)
+    res = harness.run(["colo", "who", "HEAD", "--json"], agent=False, check=False)
     assert res.returncode == 1
     assert json.loads(res.stdout) == []
 
@@ -201,7 +201,7 @@ def test_agent_commit_amend_blame_and_local_enrichment(harness: Harness) -> None
     sha1 = harness.run(["git", "rev-parse", "HEAD"], agent=False).stdout.strip()
     who1 = json.loads(
         harness.run(
-            ["agent-ledger", "who", sha1, "--include-envelope", "--json"],
+            ["colo", "who", sha1, "--include-envelope", "--json"],
             extra={"PI_SESSIONS_DIR": str(harness.root / "pi_sessions")},
         ).stdout
     )
@@ -222,11 +222,11 @@ def test_agent_commit_amend_blame_and_local_enrichment(harness: Harness) -> None
     sha2 = harness.run(["git", "rev-parse", "HEAD"], agent=False).stdout.strip()
     assert sha1 != sha2
 
-    who2 = json.loads(harness.run(["agent-ledger", "who", sha2, "--json"]).stdout)
+    who2 = json.loads(harness.run(["colo", "who", sha2, "--json"]).stdout)
     assert len(who2) >= 1
     assert who2[0]["session"] == SESSION_ID
 
-    blame = json.loads(harness.run(["agent-ledger", "blame", "app.txt", "--json"]).stdout)
+    blame = json.loads(harness.run(["colo", "blame", "app.txt", "--json"]).stdout)
     assert len(blame) == 2
     assert blame[0]["agent"] is None
     assert blame[1]["agent"]["session"] == SESSION_ID
@@ -253,7 +253,7 @@ def test_rebase_preserves_attribution_via_patch_id(harness: Harness) -> None:
     rebased_sha = harness.run(["git", "rev-parse", "HEAD"], agent=False).stdout.strip()
     assert orig_sha != rebased_sha
 
-    who = json.loads(harness.run(["agent-ledger", "who", rebased_sha, "--json"]).stdout)
+    who = json.loads(harness.run(["colo", "who", rebased_sha, "--json"]).stdout)
     assert len(who) == 1
     assert who[0]["session"] == SESSION_ID
     assert who[0]["verified"] is True
@@ -268,19 +268,17 @@ def test_gh_issue_pr_comment_injection_and_lookup(harness: Harness) -> None:
     gh_call = json.loads(harness.gh_log.read_text(encoding="utf-8"))
     body_idx = gh_call["args"].index("--body") + 1
     expected_marker = (
-        f"<!-- agent-ledger: session={SESSION_ID} agent=pi name=steve model=gemini-4-neon -->"
+        f"<!-- colophon: session={SESSION_ID} agent=pi name=steve model=gemini-4-neon -->"
     )
     assert expected_marker in gh_call["args"][body_idx]
 
-    by_ref = json.loads(harness.run(["agent-ledger", "who", "acme/widgets#42", "--json"]).stdout)
+    by_ref = json.loads(harness.run(["colo", "who", "acme/widgets#42", "--json"]).stdout)
     assert len(by_ref) == 1
     assert by_ref[0]["session"] == SESSION_ID
     assert by_ref[0]["verified"] is True
 
     by_url = json.loads(
-        harness.run(
-            ["agent-ledger", "who", "https://github.com/acme/widgets/issues/42", "--json"]
-        ).stdout
+        harness.run(["colo", "who", "https://github.com/acme/widgets/issues/42", "--json"]).stdout
     )
     assert len(by_url) == 1
 
@@ -291,12 +289,12 @@ def test_gh_issue_pr_comment_injection_and_lookup(harness: Harness) -> None:
     assert body_file.read_text(encoding="utf-8") == "PR description"
 
     gh_pr_call = json.loads(harness.gh_log.read_text(encoding="utf-8"))
-    assert "<!-- agent-ledger:" in gh_pr_call["body_file_contents"]
+    assert "<!-- colophon:" in gh_pr_call["body_file_contents"]
 
     res_c = harness.run(["gh", "issue", "comment", "42", "-b", "Investigating"])
     assert "#issuecomment-123456" in res_c.stdout
 
-    sess = json.loads(harness.run(["agent-ledger", "session", "01a2bed0", "--json"]).stdout)
+    sess = json.loads(harness.run(["colo", "session", "01a2bed0", "--json"]).stdout)
     assert len(sess["entries"]) == 3
 
     res_fail = harness.run(
@@ -321,10 +319,10 @@ def test_multi_machine_dsse_sync_and_remote_lookup(harness: Harness) -> None:
         harness.run(["git", "commit", "-m", "steve writes code"], agent=True)
         commit_sha = harness.run(["git", "rev-parse", "HEAD"], agent=False).stdout.strip()
 
-        harness.run(["agent-ledger", "attest", "linear:comment:lin-999"], agent=True)
+        harness.run(["colo", "attest", "linear:comment:lin-999"], agent=True)
 
         sync_res = harness.run(
-            ["agent-ledger", "sync", "--remote", remote_url, "--json"],
+            ["colo", "sync", "--remote", remote_url, "--json"],
             agent=False,
         )
         assert json.loads(sync_res.stdout) == {"synced": 2, "failed": 0}
@@ -332,9 +330,9 @@ def test_multi_machine_dsse_sync_and_remote_lookup(harness: Harness) -> None:
         machine_b_db = harness.root / "machine_b.db"
         who_lin = json.loads(
             harness.run(
-                ["agent-ledger", "who", "linear:comment:lin-999", "--remote", remote_url, "--json"],
+                ["colo", "who", "linear:comment:lin-999", "--remote", remote_url, "--json"],
                 agent=False,
-                extra={"AGENT_LEDGER_DB": str(machine_b_db)},
+                extra={"COLOPHON_DB": str(machine_b_db)},
             ).stdout
         )
         assert len(who_lin) == 1
@@ -346,9 +344,9 @@ def test_multi_machine_dsse_sync_and_remote_lookup(harness: Harness) -> None:
         # Second lookup on Machine B hits local cache with the exact same schema.
         who_cached = json.loads(
             harness.run(
-                ["agent-ledger", "who", "linear:comment:lin-999", "--remote", remote_url, "--json"],
+                ["colo", "who", "linear:comment:lin-999", "--remote", remote_url, "--json"],
                 agent=False,
-                extra={"AGENT_LEDGER_DB": str(machine_b_db)},
+                extra={"COLOPHON_DB": str(machine_b_db)},
             ).stdout
         )
         assert who_cached[0]["source"] == "cache"
@@ -356,9 +354,9 @@ def test_multi_machine_dsse_sync_and_remote_lookup(harness: Harness) -> None:
 
         blame_b = json.loads(
             harness.run(
-                ["agent-ledger", "blame", "code.py", "--remote", remote_url, "--json"],
+                ["colo", "blame", "code.py", "--remote", remote_url, "--json"],
                 agent=False,
-                extra={"AGENT_LEDGER_DB": str(machine_b_db)},
+                extra={"COLOPHON_DB": str(machine_b_db)},
             ).stdout
         )
         assert len(blame_b) == 1
@@ -368,18 +366,18 @@ def test_multi_machine_dsse_sync_and_remote_lookup(harness: Harness) -> None:
 
         remote_sess = json.loads(
             harness.run(
-                ["agent-ledger", "session", "01a2bed0", "--remote", remote_url, "--json"],
+                ["colo", "session", "01a2bed0", "--remote", remote_url, "--json"],
                 agent=False,
-                extra={"AGENT_LEDGER_DB": str(machine_b_db)},
+                extra={"COLOPHON_DB": str(machine_b_db)},
             ).stdout
         )
         assert len(remote_sess["entries"]) == 2
 
         verify_out = json.loads(
             harness.run(
-                ["agent-ledger", "verify", who_lin[0]["id"], "--remote", remote_url, "--json"],
+                ["colo", "verify", who_lin[0]["id"], "--remote", remote_url, "--json"],
                 agent=False,
-                extra={"AGENT_LEDGER_DB": str(machine_b_db)},
+                extra={"COLOPHON_DB": str(machine_b_db)},
             ).stdout
         )
         assert verify_out["ok"] is True
@@ -399,15 +397,15 @@ def test_gh_pr_squash_merge_bridges_commit_to_pr(harness: Harness) -> None:
     try:
         harness.run(["gh", "pr", "create", "-t", "Add feature", "-b", "Desc"], agent=True)
         harness.run(["gh", "pr", "merge", "99", "--squash"], agent=True)
-        harness.run(["agent-ledger", "sync", "--remote", remote_url], agent=False)
+        harness.run(["colo", "sync", "--remote", remote_url], agent=False)
 
         squash_sha = "a" * 40
         machine_b_db = harness.root / "machine_b_merge.db"
         who = json.loads(
             harness.run(
-                ["agent-ledger", "who", squash_sha, "--remote", remote_url, "--json"],
+                ["colo", "who", squash_sha, "--remote", remote_url, "--json"],
                 agent=False,
-                extra={"AGENT_LEDGER_DB": str(machine_b_db)},
+                extra={"COLOPHON_DB": str(machine_b_db)},
             ).stdout
         )
         assert len(who) >= 1
@@ -428,11 +426,11 @@ def test_background_auto_sync_and_parallel_agents(harness: Harness) -> None:
 
         def _worker(idx: int) -> None:
             harness.run(
-                ["agent-ledger", "attest", f"linear:comment:parallel-{idx}"],
+                ["colo", "attest", f"linear:comment:parallel-{idx}"],
                 agent=True,
                 extra={
                     "PI_SESSION_ID": f"sess-parallel-{idx:02d}",
-                    "AGENT_LEDGER_REMOTE": remote_url,
+                    "COLOPHON_REMOTE": remote_url,
                 },
             )
 
@@ -447,7 +445,7 @@ def test_background_auto_sync_and_parallel_agents(harness: Harness) -> None:
             for idx in range(8):
                 res = harness.run(
                     [
-                        "agent-ledger",
+                        "colo",
                         "who",
                         f"linear:comment:parallel-{idx}",
                         "--remote",
@@ -455,7 +453,7 @@ def test_background_auto_sync_and_parallel_agents(harness: Harness) -> None:
                         "--json",
                     ],
                     agent=False,
-                    extra={"AGENT_LEDGER_DB": str(machine_b_db)},
+                    extra={"COLOPHON_DB": str(machine_b_db)},
                     check=False,
                 )
                 if res.returncode == 0 and json.loads(res.stdout):
@@ -484,15 +482,15 @@ def test_age_sealed_attestation_confidentiality(harness: Harness) -> None:
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
 
     try:
-        harness.run(["agent-ledger", "attest", "linear:issue:SEC-1", "--seal"], agent=True)
-        harness.run(["agent-ledger", "sync", "--remote", remote_url], agent=False)
+        harness.run(["colo", "attest", "linear:issue:SEC-1", "--seal"], agent=True)
+        harness.run(["colo", "sync", "--remote", remote_url], agent=False)
 
         # Stranger queries remote: signature verifies, but session/agent/model are sealed!
         stranger_db = harness.root / "stranger.db"
         stranger_who = json.loads(
             harness.run(
                 [
-                    "agent-ledger",
+                    "colo",
                     "who",
                     "linear:issue:SEC-1",
                     "--remote",
@@ -502,8 +500,8 @@ def test_age_sealed_attestation_confidentiality(harness: Harness) -> None:
                 ],
                 agent=False,
                 extra={
-                    "AGENT_LEDGER_DB": str(stranger_db),
-                    "AGENT_LEDGER_SIGNING_KEY": str(stranger_key),
+                    "COLOPHON_DB": str(stranger_db),
+                    "COLOPHON_SIGNING_KEY": str(stranger_key),
                 },
             ).stdout
         )
@@ -517,9 +515,9 @@ def test_age_sealed_attestation_confidentiality(harness: Harness) -> None:
         owner_db = harness.root / "owner_fresh.db"
         owner_who = json.loads(
             harness.run(
-                ["agent-ledger", "who", "linear:issue:SEC-1", "--remote", remote_url, "--json"],
+                ["colo", "who", "linear:issue:SEC-1", "--remote", remote_url, "--json"],
                 agent=False,
-                extra={"AGENT_LEDGER_DB": str(owner_db)},
+                extra={"COLOPHON_DB": str(owner_db)},
             ).stdout
         )
         assert owner_who[0]["verified"] is True

@@ -38,7 +38,7 @@ def _git_config(key: str) -> str | None:
 
 
 def resolve_signing_key() -> Path | None:
-    explicit = os.environ.get("AGENT_LEDGER_SIGNING_KEY")
+    explicit = os.environ.get("COLOPHON_SIGNING_KEY")
     if explicit:
         p = Path(explicit).expanduser()
         return p if p.exists() else None
@@ -88,7 +88,7 @@ def ssh_pubkey_fingerprint(pubkey_line: str) -> str:
 
 
 def resolve_principal(pubkey_line: str | None = None) -> str:
-    explicit = os.environ.get("AGENT_LEDGER_PRINCIPAL")
+    explicit = os.environ.get("COLOPHON_PRINCIPAL")
     if explicit:
         return explicit
 
@@ -111,7 +111,7 @@ def sign_statement(
     key_path = signing_key or resolve_signing_key()
     if not key_path:
         raise RuntimeError(
-            "No SSH signing key found. Set AGENT_LEDGER_SIGNING_KEY or git user.signingkey."
+            "No SSH signing key found. Set COLOPHON_SIGNING_KEY or git user.signingkey."
         )
 
     pubkey = read_pubkey_line(key_path)

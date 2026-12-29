@@ -3,7 +3,7 @@ requires = ["uv_build>=0.14.0,<0.15.0"]
 build-backend = "uv_build"
 
 [project]
-name = "agent-ledger"
+name = "colophon"
 version = "0.1.0"
 description = "Public, blind-indexed, DSSE / in-toto v1 attribution ledger for AI agent sessions"
 readme = "README.md"
@@ -12,7 +12,7 @@ authors = [{ name = "Matt Robenolt", email = "m@robenolt.com" }]
 dependencies = []
 
 [project.scripts]
-agent-ledger = "agent_ledger.cli:main"
+colo = "colophon.cli:main"
 
 [dependency-groups]
 dev = [

@@ -8,7 +8,7 @@ export const EXPLORER_HTML = `<!doctype html>
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>Agent Ledger</title>
+<title>Colophon</title>
 <style>
   :root { color-scheme: dark; --bg:#0d1117; --card:#161b22; --border:#30363d; --fg:#e6edf3; --muted:#8b949e; --accent:#58a6ff; }
   body { margin:0; font:14px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; background:var(--bg); color:var(--fg); }
@@ -28,8 +28,8 @@ export const EXPLORER_HTML = `<!doctype html>
 </head>
 <body>
 <main>
-  <h1>Agent Ledger</h1>
-  <p class="sub">Opaque, blind-indexed DSSE / in-toto attribution log. Paste a commit SHA, GitHub URL, owner/repo#num, or subject URI (hashed locally in your browser).</p>
+  <h1>Colophon</h1>
+  <p class="sub">Lookup-only DSSE / in-toto provenance store. Paste a commit SHA, GitHub URL, owner/repo#num, or subject URI (hashed locally in your browser).</p>
   <form id="lookup">
     <input id="q" placeholder="commit SHA, https://github.com/owner/repo/pull/42, or linear:issue:ENG-12" />
     <button type="submit">Lookup</button>

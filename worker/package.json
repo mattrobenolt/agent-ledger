@@ -1,5 +1,5 @@
 {
-  "name": "agent-ledger-worker",
+  "name": "colophon-worker",
   "version": "0.1.0",
   "private": true,
   "type": "module",

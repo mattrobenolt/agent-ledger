@@ -157,12 +157,10 @@ def _record_post_git(
 
 def main(argv: list[str] | None = None) -> int:
     args = argv if argv is not None else sys.argv[1:]
-    shim_dir = os.environ.get("AGENT_LEDGER_SHIM_DIR")
-    real_git = os.environ.get("AGENT_LEDGER_REAL_GIT") or find_real_binary(
-        "git", exclude_dir=shim_dir
-    )
+    shim_dir = os.environ.get("COLOPHON_SHIM_DIR")
+    real_git = os.environ.get("COLOPHON_REAL_GIT") or find_real_binary("git", exclude_dir=shim_dir)
     if not real_git:
-        sys.stderr.write("agent-ledger: could not find real git binary on PATH\n")
+        sys.stderr.write("colo: could not find real git binary on PATH\n")
         return 127
 
     ctx = detect_context()

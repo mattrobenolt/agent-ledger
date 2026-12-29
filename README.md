@@ -6,7 +6,7 @@ See [SPEC.md](SPEC.md) for the protocol specification and [THREAT_MODEL.md](THRE
 
 ## Layout
 
-- `src/agent_ledger/` — Python CLI, `git` and `gh` fast-path shims, local SQLite WAL ledger, DSSE SSH signer/verifier, sync client, and local reference server.
+- `src/colophon/` — Python CLI, `git` and `gh` fast-path shims, local SQLite WAL ledger, DSSE SSH signer/verifier, sync client, and local reference server.
 - `worker/` — Cloudflare Worker (Durable Object SQLite index + R2 immutable DSSE archive + pure WebCrypto `SSHSIG` verifier + public web explorer).
 - `flake.nix`, `.envrc`, `Justfile` — Nix devShell (`just`, `nodejs`, `openssh`, `python3`, `ruff`, `sqlite`, `ty`, `uv`, `wrangler`).
 
@@ -19,19 +19,19 @@ just check
 # Run all tests only (Python shims/sync + Worker WebCrypto DSSE verification)
 just test
 
-# Install git, gh, and agent-ledger shims into ~/.pi/agent/bin
+# Install git, gh, and colo shims into ~/.pi/agent/bin
 just install
 
 # Record any tool-agnostic artifact
-agent-ledger attest linear:comment:lin-999 --kind linear.comment
+colo attest linear:comment:lin-999 --kind linear.comment
 
 # Sign pending local artifacts with your SSH key and publish to a public ledger
-agent-ledger sync --remote http://127.0.0.1:8787
+colo sync --remote http://127.0.0.1:8787
 
 # Resolve attribution locally or from a public ledger
-agent-ledger who HEAD --remote http://127.0.0.1:8787
-agent-ledger who linear:comment:lin-999 --remote http://127.0.0.1:8787
-agent-ledger blame path/to/file.py --remote http://127.0.0.1:8787
+colo who HEAD --remote http://127.0.0.1:8787
+colo who linear:comment:lin-999 --remote http://127.0.0.1:8787
+colo blame path/to/file.py --remote http://127.0.0.1:8787
 
 # Run the local reference server or Cloudflare Worker locally
 just serve

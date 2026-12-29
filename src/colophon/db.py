@@ -41,12 +41,12 @@ CREATE INDEX IF NOT EXISTS idx_entries_unsynced ON entries(ts ASC) WHERE synced_
 
 
 def default_db_path() -> Path:
-    override = os.environ.get("AGENT_LEDGER_DB")
+    override = os.environ.get("COLOPHON_DB")
     if override:
         return Path(override).expanduser()
     xdg_state = os.environ.get("XDG_STATE_HOME")
     base = Path(xdg_state).expanduser() if xdg_state else Path.home() / ".local" / "state"
-    return base / "agent-ledger" / "ledger.db"
+    return base / "colo" / "ledger.db"
 
 
 def utc_now() -> str:

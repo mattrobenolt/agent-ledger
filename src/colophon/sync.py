@@ -17,12 +17,12 @@ from .spec import decode_statement, entry_id
 if TYPE_CHECKING:
     from .db import LedgerDB
 
-DEFAULT_REMOTE_URL = "https://agent-ledger.m-a8f.workers.dev"
+DEFAULT_REMOTE_URL = "https://colophon.m-a8f.workers.dev"
 
 
 def default_remote_url() -> str | None:
-    if "AGENT_LEDGER_REMOTE" in os.environ:
-        raw = os.environ["AGENT_LEDGER_REMOTE"].strip()
+    if "COLOPHON_REMOTE" in os.environ:
+        raw = os.environ["COLOPHON_REMOTE"].strip()
         if not raw or raw.lower() in ("off", "none", "local", "0", "false"):
             return None
         return raw.rstrip("/")
@@ -37,7 +37,7 @@ def _http_json(
     timeout: float = 10.0,
 ) -> dict[str, Any]:
     data = json.dumps(body).encode("utf-8") if body is not None else None
-    headers = {"Accept": "application/json", "User-Agent": "agent-ledger/0.1"}
+    headers = {"Accept": "application/json", "User-Agent": "colophon/0.1"}
     if data is not None:
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
@@ -52,7 +52,7 @@ def _http_json(
 def fetch_github_pubkeys(username: str) -> set[str]:
     """Client-side helper to bind an opaque SSH signer key to a GitHub username."""
     keys: set[str] = set()
-    headers = {"User-Agent": "agent-ledger/0.1"}
+    headers = {"User-Agent": "colophon/0.1"}
 
     req1 = urllib.request.Request(f"https://github.com/{username}.keys", headers=headers)
     with (
@@ -162,11 +162,11 @@ def verify_entry_offline(
 def spawn_background_sync() -> None:
     if not default_remote_url():
         return
-    if os.environ.get("AGENT_LEDGER_AUTO_SYNC", "1") == "0":
+    if os.environ.get("COLOPHON_AUTO_SYNC", "1") == "0":
         return
     with contextlib.suppress(OSError):
         subprocess.Popen(
-            [sys.executable, "-m", "agent_ledger.cli", "sync", "--quiet"],
+            [sys.executable, "-m", "colophon.cli", "sync", "--quiet"],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,

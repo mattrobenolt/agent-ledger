@@ -26,10 +26,10 @@ test-worker:
     cd worker && node --experimental-strip-types --test test/*.test.mjs
 
 serve port="8787":
-    uv run agent-ledger serve --port {{ port }}
+    uv run colo serve --port {{ port }}
 
 worker-dev:
     cd worker && wrangler dev
 
 install bin_dir="~/.pi/agent/bin":
-    uv run agent-ledger install --bin-dir {{ bin_dir }}
+    uv run colo install --bin-dir {{ bin_dir }}

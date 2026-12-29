@@ -1,6 +1,6 @@
-# Agent Ledger Protocol Specification (v1)
+# Colophon Protocol Specification (v1)
 
-Agent Ledger is a public, lookup-only, tool-agnostic attribution log built on [in-toto Statement v1](https://github.com/in-toto/attestation/blob/main/spec/v1/statement.md) and [DSSE](https://github.com/secure-systems-lab/dsse).
+Colophon is a public, lookup-only, tool-agnostic attribution log built on [in-toto Statement v1](https://github.com/in-toto/attestation/blob/main/spec/v1/statement.md) and [DSSE](https://github.com/secure-systems-lab/dsse).
 
 It stores signed provenance claims keyed by hashed subject identifiers without storing repository names, commit messages, titles, or usernames on the server. Context and identity authorization are resolved client-side using whatever systems the caller already has access to.
 
@@ -26,7 +26,7 @@ Subject URIs are hashed before leaving the client:
 # Public namespace:
 digest.sha256 = lowercase_hex(SHA-256(UTF-8(subject_uri)))
 
-# Optional private namespace (when AGENT_LEDGER_NAMESPACE_KEY is set):
+# Optional private namespace (when COLOPHON_NAMESPACE_KEY is set):
 digest.sha256 = lowercase_hex(HMAC-SHA256(namespace_key, UTF-8(subject_uri)))
 ```
 
@@ -39,7 +39,7 @@ digest.sha256 = lowercase_hex(HMAC-SHA256(namespace_key, UTF-8(subject_uri)))
     { "name": "primary", "digest": { "sha256": "<64-hex>" } },
     { "name": "hint:patch", "digest": { "sha256": "<64-hex>" } }
   ],
-  "predicateType": "https://agent-ledger.dev/provenance/v1",
+  "predicateType": "https://colophon.dev/provenance/v1",
   "predicate": {
     "ts": "2026-12-28T23:00:00Z",
     "session": "<optional opaque session GUID>",
@@ -78,14 +78,17 @@ The in-toto Statement is serialized as canonical UTF-8 JSON (lexicographically s
 
 - Signed bytes use exact DSSE Pre-Authentication Encoding (PAE):
   `"DSSEv1 " + len(payloadType) + " " + payloadType + " " + len(payloadBytes) + " " + payloadBytes`
-- v1 requires exactly one signature per envelope.
-- For SSH signing, `signature_bytes` is OpenSSH `SSHSIG` (`ssh-keygen -Y sign -n agent-ledger`, namespace pinned to `agent-ledger`, algorithms `ssh-ed25519`, `rsa-sha2-512`, or `rsa-sha2-256`).
+- v1 requires exactly one signature per envelope (max 32 KB serialized, max 10 `subject[]`, max 20 `relations[]`).
+- Accepted algorithms (CNSA 2.0-aligned floor; P-256 and RSA < 3072-bit are explicitly rejected):
+  - Post-quantum (FIPS 204): `ML-DSA-87`, `ML-DSA-65` (`keyid: "ml-dsa-87:<base64-spki>"`)
+  - OpenSSH `SSHSIG` (namespace pinned to `colophon`): `ecdsa-sha2-nistp521`, `ecdsa-sha2-nistp384`, `ssh-ed25519`, `rsa-sha2-512` / `rsa-sha2-256` (>= 3072-bit RSA)
 - Because DSSE PAE does not cover `keyid`, verifiers MUST derive the signer public key strictly from the verified `SSHSIG` blob and reject any envelope where `keyid` does not match byte-for-byte.
 - A valid signature proves only that the signing key made this claim. Clients MUST verify key authorization against the artifact's actual author (e.g. git commit signer, GitHub `ssh_signing_keys` / `.keys`, or `~/.ssh/allowed_signers`) and present conflicting claims separately rather than picking a winner.
 - Entry ID is `lowercase_hex(SHA-256(canonical_json(dsse_envelope)))`.
 
 ## 4. Public HTTP API (Lookup-Only)
 
+- `GET /api/v1/info` — Service version, namespace, and accepted signature algorithms.
 - `POST /api/v1/log/entries` — Submit a DSSE envelope (or `{ "entries": [...] }`, max 100). Server verifies the DSSE signature, archives raw JSON immutably in R2 (`v1/entries/<id>.json`), records witnessed `ingestedAt`, and indexes `subject[].digest.sha256` and optional `session` in Durable Object SQLite.
 - `GET /api/v1/log/entries/:id` — Fetch one immutable DSSE entry (`Cache-Control: public, max-age=31536000, immutable`).
 - `POST /api/v1/index/retrieve` — Exact-match direct lookup only (no server-side graph traversal, no `signer` listing, rejects empty `{}`):

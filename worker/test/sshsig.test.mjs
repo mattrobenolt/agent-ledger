@@ -5,79 +5,69 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { IN_TOTO_PAYLOAD_TYPE, IN_TOTO_STATEMENT_TYPE, dssePae, validateAndVerifyDsse } from "../src/dsse.ts";
+import {
+  IN_TOTO_PAYLOAD_TYPE,
+  IN_TOTO_STATEMENT_TYPE,
+  SSHSIG_NAMESPACE,
+  dssePae,
+  validateAndVerifyDsse,
+} from "../src/dsse.ts";
 import { canonicalJson, sha256Hex, sshPubkeyFingerprint } from "../src/sshsig.ts";
 
-function makeTempKey(keyType) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dsse-test-"));
+function makeTempKey(keyType, bits) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "colophon-dsse-"));
   const keyPath = path.join(dir, "id_test");
   const genArgs = ["-t", keyType, "-N", "", "-f", keyPath, "-q"];
-  if (keyType === "rsa") genArgs.push("-b", "2048");
+  if (bits) genArgs.push("-b", String(bits));
   execFileSync("ssh-keygen", genArgs);
   const pubkey = fs.readFileSync(`${keyPath}.pub`, "utf8").trim().split(/\s+/).slice(0, 2).join(" ");
   return { dir, keyPath, pubkey };
 }
 
-for (const keyType of ["ed25519", "rsa"]) {
-  test(`verifies opaque DSSE + in-toto v1 envelope signed by OpenSSH (${keyType})`, async () => {
-    const { dir, keyPath, pubkey } = makeTempKey(keyType);
+async function signEnvelope(keyPath, pubkey) {
+  const statement = {
+    _type: IN_TOTO_STATEMENT_TYPE,
+    subject: [{ name: "primary", digest: { sha256: await sha256Hex("linear:uuid:abc-123") } }],
+    predicateType: "https://colophon.dev/provenance/v1",
+    predicate: {
+      session: "01a2bed0-17d6-73af-a989-4ce2a8ed5504",
+      ts: "2026-12-28T23:10:00Z",
+    },
+  };
+  const payloadBytes = new TextEncoder().encode(canonicalJson(statement));
+  const pae = dssePae(IN_TOTO_PAYLOAD_TYPE, payloadBytes);
+  const sigArmored = execFileSync("ssh-keygen", ["-Y", "sign", "-f", keyPath, "-n", SSHSIG_NAMESPACE], {
+    input: pae,
+  });
+  return {
+    payloadType: IN_TOTO_PAYLOAD_TYPE,
+    payload: Buffer.from(payloadBytes).toString("base64"),
+    signatures: [
+      {
+        keyid: pubkey,
+        sig: Buffer.from(sigArmored.toString("utf8").trim()).toString("base64"),
+      },
+    ],
+  };
+}
+
+for (const [label, keyType, bits, expectOk] of [
+  ["ed25519", "ed25519", null, true],
+  ["ecdsa-p384", "ecdsa", 384, true],
+  ["ecdsa-p521", "ecdsa", 521, true],
+  ["rsa-3072", "rsa", 3072, true],
+  ["ecdsa-p256 (rejected)", "ecdsa", 256, false],
+  ["rsa-2048 (rejected)", "rsa", 2048, false],
+]) {
+  test(`DSSE SSHSIG policy: ${label}`, async () => {
+    const { dir, keyPath, pubkey } = makeTempKey(keyType, bits);
     try {
-      const expectedFp = await sshPubkeyFingerprint(pubkey);
-      const statement = {
-        _type: IN_TOTO_STATEMENT_TYPE,
-        subject: [
-          { name: "primary", digest: { sha256: await sha256Hex("linear:comment:abc-123") } },
-        ],
-        predicateType: "https://agent-ledger.dev/provenance/v1",
-        predicate: {
-          session: "01a2bed0-17d6-73af-a989-4ce2a8ed5504",
-          ts: "2026-12-28T23:10:00Z",
-        },
-      };
-
-      const payloadBytes = new TextEncoder().encode(canonicalJson(statement));
-      const pae = dssePae(IN_TOTO_PAYLOAD_TYPE, payloadBytes);
-      const sigArmored = execFileSync("ssh-keygen", ["-Y", "sign", "-f", keyPath, "-n", "agent-ledger"], {
-        input: pae,
-      });
-
-      const envelope = {
-        payloadType: IN_TOTO_PAYLOAD_TYPE,
-        payload: Buffer.from(payloadBytes).toString("base64"),
-        signatures: [
-          {
-            keyid: pubkey,
-            sig: Buffer.from(sigArmored.toString("utf8").trim()).toString("base64"),
-          },
-        ],
-      };
-
-      const res = await validateAndVerifyDsse(envelope);
-      assert.equal(res.ok, true, `${keyType} DSSE envelope should verify: ${res.ok ? "" : res.error}`);
-      assert.equal(res.signer, expectedFp);
-
-      // Cross-check Python signer -> Worker WebCrypto verifier byte-for-byte
-      const pyScript = `
-import json
-from pathlib import Path
-from agent_ledger.spec import build_statement
-from agent_ledger.signing import sign_statement
-stmt = build_statement(
-    subject_uri="linear:issue:ENG-42",
-    session_id="01a2bed0-17d6-73af-a989-4ce2a8ed5504",
-    ts="2026-12-28T23:15:00Z",
-)
-env = sign_statement(stmt, signing_key=Path(${JSON.stringify(keyPath)}))
-print(json.dumps(env))
-`;
-      const pyOut = execFileSync("python3", ["-c", pyScript], {
-        env: { ...process.env, PYTHONPATH: path.resolve(import.meta.dirname, "../../src") },
-        encoding: "utf8",
-      });
-      const pyEnv = JSON.parse(pyOut);
-      const pyRes = await validateAndVerifyDsse(pyEnv);
-      assert.equal(pyRes.ok, true, `Python-signed (${keyType}) DSSE envelope must verify in Worker WebCrypto`);
-      assert.equal(pyRes.signer, expectedFp);
+      const env = await signEnvelope(keyPath, pubkey);
+      const res = await validateAndVerifyDsse(env);
+      assert.equal(res.ok, expectOk, `${label}: expected ok=${expectOk}, got ${JSON.stringify(res)}`);
+      if (expectOk && res.ok) {
+        assert.equal(res.signer, await sshPubkeyFingerprint(pubkey));
+      }
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

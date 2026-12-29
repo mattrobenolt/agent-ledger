@@ -42,7 +42,7 @@ def unseal_json(armored: str, *, identity: Path | None = None) -> dict[str, Any]
     if not age or "BEGIN AGE ENCRYPTED FILE" not in armored:
         return None
 
-    explicit = os.environ.get("AGENT_LEDGER_IDENTITY")
+    explicit = os.environ.get("COLOPHON_IDENTITY")
     key_path = identity or (Path(explicit).expanduser() if explicit else resolve_signing_key())
     if not key_path or not key_path.is_file():
         return None
