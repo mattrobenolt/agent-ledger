@@ -756,3 +756,43 @@ def test_pydantic_models_and_schema_command() -> None:
 
     with pytest.raises(ValidationError):
         InTotoDigest(sha256="not-a-64-hex-digest")
+
+
+def test_multi_recipient_age_sealing_and_keygen(harness: Harness) -> None:
+    seal_key_path = harness.root / "seal.key"
+    kg = json.loads(
+        harness.run(["colo", "keygen", "-o", str(seal_key_path), "--json"], agent=False).stdout
+    )
+    age_pub = kg["public_key"]
+    assert age_pub.startswith("age1")
+    assert seal_key_path.is_file()
+
+    # Seal to BOTH the native age X25519 key AND the SSH signing key.
+    ssh_pub = read_pubkey_line(harness.key_path)
+    harness.run(
+        ["colo", "attest", "linear:issue:MULTI-1"],
+        agent=True,
+        extra={"COLOPHON_RECIPIENTS": f"{age_pub},{ssh_pub}"},
+    )
+
+    # Decrypts with the native age X25519 key (e.g. Mac with 1Password SSH signing)
+    who_age = json.loads(
+        harness.run(
+            ["colo", "who", "linear:issue:MULTI-1", "--json"],
+            agent=False,
+            extra={
+                "COLOPHON_IDENTITY": str(seal_key_path),
+                "COLOPHON_SIGNING_KEY": ssh_pub,  # literal pubkey only, no private SSH key on disk
+            },
+        ).stdout
+    )
+    assert who_age[0]["session"] == SESSION_ID
+
+    # AND decrypts with the on-disk SSH private key (e.g. Linux launchpad)
+    who_ssh = json.loads(
+        harness.run(
+            ["colo", "who", "linear:issue:MULTI-1", "--json"],
+            agent=False,
+        ).stdout
+    )
+    assert who_ssh[0]["session"] == SESSION_ID

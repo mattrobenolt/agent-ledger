@@ -17,6 +17,7 @@ from .core.db import LedgerDB, default_db_path
 from .core.enrich import normalize_entry
 from .core.models import SCHEMA_MODELS
 from .core.record import record_attestation
+from .core.seal import default_seal_key_path, generate_seal_key
 from .core.server import make_server
 from .core.signing import read_pubkey_line, resolve_signing_key, ssh_pubkey_fingerprint
 from .core.spec import decode_statement, subject_hash
@@ -591,6 +592,31 @@ def serve(host: str, port: int, db: str) -> None:
     finally:
         httpd.server_close()
         store.close()
+
+
+@main.command()
+@click.option(
+    "-o",
+    "--output",
+    "output_path",
+    default=None,
+    help=f"Output key path (default: {default_seal_key_path()}).",
+)
+@click.option("--force", is_flag=True, help="Overwrite an existing seal key.")
+@click.option("--json", "as_json", is_flag=True)
+def keygen(output_path: str | None, force: bool, as_json: bool) -> None:
+    """Generate a native age X25519 seal key for multi-machine / 1Password setups."""
+    dest = Path(output_path).expanduser() if output_path else None
+    try:
+        path, pubkey = generate_seal_key(dest, force=force)
+    except FileExistsError as exc:
+        raise click.ClickException(str(exc)) from exc
+    if as_json:
+        click.echo(json.dumps({"path": str(path), "public_key": pubkey}, indent=2))
+        return
+    click.echo(f"wrote {path} (0600)")
+    click.echo(f"public key: {pubkey}")
+    click.echo("Add this public key to ~/.config/colophon/recipients on any other machine.")
 
 
 @main.command()

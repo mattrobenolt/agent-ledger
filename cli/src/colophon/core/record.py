@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .db import LedgerDB, utc_now
-from .seal import seal_json
+from .seal import resolve_recipients, seal_json
 from .signing import read_pubkey_line, resolve_signing_key, sign_statement
 from .spec import build_statement, subject_hash
 from .sync import spawn_background_sync
@@ -57,7 +57,7 @@ def record_attestation(
 
     if should_seal:
         pubkey = read_pubkey_line(key_path)
-        rcpts = recipients if recipients is not None else [pubkey, *_extra_recipients()]
+        rcpts = recipients if recipients is not None else resolve_recipients(pubkey)
         # Bind primary subject digest inside the encrypted JSON to prevent ciphertext transplant.
         secret_meta: dict[str, Any] = {
             "subject": subject_hash(subject_uri),

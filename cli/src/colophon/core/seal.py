@@ -6,6 +6,7 @@ import base64
 import json
 import os
 import shutil
+import stat
 import subprocess
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -22,6 +23,108 @@ try:
     _PYRAGE = _pyrage_mod
 except ImportError:  # pragma: no cover - Nix build wraps `age` binary instead of pyrage
     _PYRAGE = None
+
+
+def default_seal_key_path() -> Path:
+    explicit = os.environ.get("COLOPHON_IDENTITY")
+    if explicit:
+        return Path(explicit).expanduser()
+    xdg_cfg = os.environ.get("XDG_CONFIG_HOME")
+    base = Path(xdg_cfg).expanduser() if xdg_cfg else Path.home() / ".config"
+    return base / "colophon" / "seal.key"
+
+
+def default_recipients_path() -> Path:
+    xdg_cfg = os.environ.get("XDG_CONFIG_HOME")
+    base = Path(xdg_cfg).expanduser() if xdg_cfg else Path.home() / ".config"
+    return base / "colophon" / "recipients"
+
+
+def read_seal_public_key(key_path: Path) -> str | None:
+    """Extract the `age1...` public recipient from a native age identity file."""
+    if not key_path.is_file():
+        return None
+    text = key_path.read_text(encoding="utf-8", errors="ignore")
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("# public key:"):
+            pub = stripped.removeprefix("# public key:").strip()
+            if pub.startswith("age1"):
+                return pub
+    if _PYRAGE is not None:
+        for line in text.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("AGE-SECRET-KEY-1"):
+                return str(_PYRAGE.x25519.Identity.from_str(stripped).to_public())
+    age_keygen = shutil.which("age-keygen")
+    if age_keygen:
+        res = subprocess.run(
+            [age_keygen, "-y", str(key_path)], capture_output=True, text=True, timeout=5
+        )
+        if res.returncode == 0 and res.stdout.strip().startswith("age1"):
+            return res.stdout.strip()
+    return None
+
+
+def generate_seal_key(key_path: Path | None = None, *, force: bool = False) -> tuple[Path, str]:
+    """Generate a native `age` X25519 identity at `key_path` (0600) and return (path, pubkey)."""
+    dest = (key_path or default_seal_key_path()).expanduser()
+    if dest.exists() and not force:
+        raise FileExistsError(f"Seal key already exists: {dest} (pass --force to overwrite)")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+
+    if _PYRAGE is not None:
+        ident = _PYRAGE.x25519.Identity.generate()
+        pub = str(ident.to_public())
+        content = f"# colophon age X25519 seal key\n# public key: {pub}\n{ident}\n"
+        dest.write_text(content, encoding="utf-8")
+    else:
+        age_keygen = shutil.which("age-keygen")
+        if not age_keygen:
+            raise RuntimeError("Neither `pyrage` nor `age-keygen` is available")
+        res = subprocess.run([age_keygen, "-o", str(dest)], capture_output=True, text=True)
+        if res.returncode != 0:
+            raise RuntimeError(f"age-keygen failed: {res.stderr.strip()}")
+        pub = read_seal_public_key(dest) or ""
+
+    dest.chmod(stat.S_IRUSR | stat.S_IWUSR)
+    return dest, pub
+
+
+def resolve_recipients(signing_pubkey: str | None = None) -> list[str]:
+    """Collect deduplicated age/SSH recipients from seal.key, recipients file, env, and SSH key."""
+    out: list[str] = []
+    seen: set[str] = set()
+
+    def _add(raw: str | None) -> None:
+        if not raw:
+            return
+        line = raw.strip()
+        if not line or line.startswith("#") or line in seen:
+            return
+        seen.add(line)
+        out.append(line)
+
+    # 1. Local native age X25519 seal key (if present)
+    _add(read_seal_public_key(default_seal_key_path()))
+
+    # 2. Recipients file (~/.config/colophon/recipients)
+    rcpts_file = default_recipients_path()
+    if rcpts_file.is_file():
+        for line in rcpts_file.read_text(encoding="utf-8", errors="ignore").splitlines():
+            _add(line)
+
+    # 3. COLOPHON_RECIPIENTS env var (newline- or comma-separated)
+    env_rcpts = os.environ.get("COLOPHON_RECIPIENTS", "").strip()
+    if env_rcpts:
+        for chunk in env_rcpts.replace(",", "\n").splitlines():
+            _add(chunk)
+
+    # 4. Include SSH signing pubkey by default when no explicit recipients list overrides it.
+    if signing_pubkey and (not out or (not rcpts_file.is_file() and not env_rcpts)):
+        _add(signing_pubkey)
+
+    return out
 
 
 def _seal_with_cli(raw: bytes, recipients: list[str]) -> bytes:
@@ -85,24 +188,25 @@ def seal_json(data: dict[str, Any], *, recipients: list[str]) -> str:
     return base64.b64encode(ct).decode("ascii")
 
 
-def _default_identity_path() -> Path | None:
-    explicit = os.environ.get("COLOPHON_IDENTITY")
-    if explicit:
-        p = Path(explicit).expanduser()
-        return p if p.is_file() else None
-    dedicated = Path("~/.config/colophon/seal.key").expanduser()
-    if dedicated.is_file():
-        return dedicated
+def _candidate_identity_paths(explicit_identity: Path | None) -> list[Path]:
+    paths: list[Path] = []
+    if explicit_identity:
+        if explicit_identity.is_file():
+            paths.append(explicit_identity)
+        return paths
+    seal_key = default_seal_key_path()
+    if seal_key.is_file():
+        paths.append(seal_key)
     key_ref = resolve_signing_key()
-    if isinstance(key_ref, Path) and key_ref.is_file():
-        return key_ref
-    return None
+    if isinstance(key_ref, Path) and key_ref.is_file() and key_ref not in paths:
+        paths.append(key_ref)
+    return paths
 
 
 def unseal_json(encoded: str, *, identity: Path | None = None) -> dict[str, Any] | None:
-    """Attempt to decrypt a base64-encoded `age` ciphertext using a local SSH or X25519 key."""
-    key_path = identity or _default_identity_path()
-    if not key_path or not key_path.is_file():
+    """Attempt to decrypt a base64-encoded `age` ciphertext using any local X25519 or SSH key."""
+    candidates = _candidate_identity_paths(identity)
+    if not candidates:
         return None
 
     try:
@@ -110,20 +214,25 @@ def unseal_json(encoded: str, *, identity: Path | None = None) -> dict[str, Any]
     except Exception:
         return None
 
-    if _PYRAGE is not None:
-        identities = _load_identities(key_path)
-        if not identities:
-            return None
-        try:
-            pt = _PYRAGE.decrypt(ct, identities)
-        except Exception:
-            return None
-    else:
-        pt_opt = _unseal_with_cli(ct, key_path)
-        if pt_opt is None:
-            return None
-        pt = pt_opt
+    pt: bytes | None = None
+    for key_path in candidates:
+        if _PYRAGE is not None:
+            identities = _load_identities(key_path)
+            if not identities:
+                continue
+            try:
+                pt = _PYRAGE.decrypt(ct, identities)
+            except Exception:
+                pt = None
+            if pt is not None:
+                break
+        else:
+            pt = _unseal_with_cli(ct, key_path)
+            if pt is not None:
+                break
 
+    if pt is None:
+        return None
     try:
         parsed = json.loads(pt.decode("utf-8"))
     except Exception:
