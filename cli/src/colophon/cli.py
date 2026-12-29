@@ -533,8 +533,8 @@ def sessions(limit: int, as_json: bool) -> None:
         return
     for s in rows:
         click.echo(
-            f"{s['last_seen_at']}  {s['session_id'][:8]}  "
-            f"signer={str(s['signer'])[:18]}  entries={s['entry_count']}"
+            f"{s['last_seen_at']}  {short_session(str(s['session_id']))}  "
+            f"entries={s['entry_count']}"
         )
 
 
@@ -553,10 +553,8 @@ def recent(limit: int, as_json: bool) -> None:
         click.echo("No entries cached locally yet.")
         return
     for r in records:
-        click.echo(
-            f"{r['ts']}  entry={r['id'][:10]}  session={str(r['session'])[:8]}  "
-            f"subject={str(r['subject'])[:12]}  signer={str(r['signer'])[:18]}"
-        )
+        sid = short_session(str(r["session"])) if r.get("session") else "sealed"
+        click.echo(f"{r['ts']}  entry={r['id'][:12]}  session={sid}")
 
 
 @main.command()

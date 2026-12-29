@@ -1,11 +1,18 @@
-"""Tasteful Rich terminal rendering for Colophon (auto-plain when not a TTY)."""
+"""Deliberate, copy-paste-friendly Rich terminal rendering for Colophon.
+
+Design rules:
+- No box borders around copyable values (no `│` characters breaking selection).
+- Never truncate actionable values (paths, line numbers, entry IDs, session UUIDs).
+- Omit unactionable crypto plumbing (e.g. truncated key fingerprints) from everyday views;
+  keep full hashes in `colo inspect` and `colo verify`.
+"""
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from rich.console import Console
-from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 from rich.tree import Tree
@@ -13,6 +20,10 @@ from rich.tree import Tree
 console = Console(highlight=False)
 
 _PALETTE = ("cyan", "magenta", "green", "yellow", "blue", "bright_cyan", "bright_magenta")
+
+
+def _as_dict(value: object) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
 
 
 def short_session(sid: str) -> str:
@@ -32,9 +43,27 @@ def _short_model(model: object) -> str:
     return s.rsplit("/", 1)[-1] if "/" in s else s
 
 
-def _short_signer(signer: object) -> str:
-    clean = str(signer or "").removeprefix("SHA256:")
-    return f"{clean[:7]}…{clean[-4:]}" if len(clean) > 12 else clean
+def _tilde_path(raw_path: str) -> str:
+    home = str(Path.home())
+    if raw_path == home:
+        return "~"
+    if raw_path.startswith(home + "/"):
+        return "~" + raw_path[len(home) :]
+    return raw_path
+
+
+def _short_ts(ts: object) -> str:
+    s = str(ts or "-")
+    if "T" in s and s.endswith("Z"):
+        return s.replace("T", " ")[:-1] + " UTC"
+    return s
+
+
+def _kv_table() -> Table:
+    tbl = Table.grid(padding=(0, 2))
+    tbl.add_column(style="dim", justify="right", no_wrap=True)
+    tbl.add_column(overflow="fold")
+    return tbl
 
 
 def _describe_event(r: dict[str, Any], local: dict[str, Any]) -> str | None:
@@ -65,19 +94,22 @@ def _describe_event(r: dict[str, Any], local: dict[str, Any]) -> str | None:
 
 
 def render_who(target: str, records: list[dict[str, Any]]) -> None:
-    for r in records:
-        sig_badge = "[green]✓ verified[/green]" if r["verified"] else "[red]✗ UNVERIFIED[/red]"
-        sealed_badge = " [magenta]· sealed[/magenta]" if r.get("sealed") else ""
-        title = f"[bold]{target}[/bold]  [dim][{r['source']}][/dim]  {sig_badge}{sealed_badge}"
-
-        tbl = Table.grid(padding=(0, 2))
-        tbl.add_column(style="dim", justify="right", no_wrap=True)
-        tbl.add_column()
+    for idx, r in enumerate(records):
+        if idx > 0:
+            console.print()
 
         local = _as_dict(r.get("local"))
+        sig_badge = "[green]✓ verified[/green]" if r["verified"] else "[red]✗ UNVERIFIED[/red]"
         event_desc = _describe_event(r, local)
-        if event_desc:
-            tbl.add_row("event", f"[bold]{event_desc}[/bold]")
+        event_part = f"  [bold]{event_desc}[/bold]" if event_desc else ""
+        short_target = (
+            target[:12]
+            if len(target) == 40 and all(c in "0123456789abcdef" for c in target.lower())
+            else target
+        )
+        console.print(f"[bold]{short_target}[/bold]  {sig_badge}{event_part}")
+
+        tbl = _kv_table()
 
         git_meta = _as_dict(local.get("git"))
         if git_meta:
@@ -124,7 +156,6 @@ def render_who(target: str, records: list[dict[str, Any]]) -> None:
             if summary:
                 tbl.add_row("actor", f"[cyan]{summary}[/cyan] [dim](public)[/dim]")
 
-        pi_meta = _as_dict(local.get("pi"))
         sid = r.get("session")
         if sid:
             color = _session_color(str(sid))
@@ -133,65 +164,66 @@ def render_who(target: str, records: list[dict[str, Any]]) -> None:
             tbl.add_row("session", "[dim](sealed)[/dim]")
 
         if unsealed.get("rex_block"):
-            tbl.add_row("rex", f"[dim]{unsealed['rex_block']}[/dim]")
+            tbl.add_row("rex", str(unsealed["rex_block"]))
         if local.get("signer_identity"):
-            tbl.add_row("identity", f"{local['signer_identity']} [dim](allowed_signers)[/dim]")
+            tbl.add_row("identity", str(local["signer_identity"]))
+
+        pi_meta = _as_dict(local.get("pi"))
         if local.get("pi_session_file"):
+            display_path = _tilde_path(str(local["pi_session_file"]))
             line_suffix = f":{pi_meta['line']}" if pi_meta.get("line") else ""
-            tbl.add_row("pi log", f"[blue]{local['pi_session_file']}{line_suffix}[/blue]")
+            tbl.add_row("log", f"[blue]{display_path}{line_suffix}[/blue]")
 
         for rel in r.get("related") or []:
             rsid = short_session(str(rel.get("session") or ""))
             tbl.add_row(
                 f"via {rel['relation']}",
-                f"[dim]entry={rel['id'][:10]}[/dim]  session={rsid or 'sealed'}",
+                f"entry {rel['id'][:12]}  [dim]session {rsid or 'sealed'}[/dim]",
             )
 
-        tbl.add_row(
-            "record",
-            f"[dim]{r.get('ts') or '-'}  ·  entry {r['id'][:12]}  ·  "
-            f"key {_short_signer(r['signer'])}[/dim]",
-        )
-
-        console.print(Panel(tbl, title=title, title_align="left", border_style="bright_black"))
+        tbl.add_row("entry", f"[dim]{r['id'][:12]}  ·  {_short_ts(r.get('ts'))}[/dim]")
+        console.print(tbl)
 
 
 def render_inspect(rec: dict[str, Any]) -> None:
     sig_badge = "[green]✓ verified[/green]" if rec["verified"] else "[red]✗ UNVERIFIED[/red]"
-    title = f"[bold]entry {rec['id'][:16]}…[/bold]  [dim][{rec['source']}][/dim]  {sig_badge}"
+    console.print(f"[bold]entry {rec['id'][:12]}[/bold]  {sig_badge}  [dim][{rec['source']}][/dim]")
 
-    tbl = Table.grid(padding=(0, 2))
-    tbl.add_column(style="dim", justify="right", no_wrap=True)
-    tbl.add_column()
-
+    tbl = _kv_table()
     tbl.add_row("entry", rec["id"])
-    tbl.add_row("when", str(rec.get("ts") or "-"))
+    tbl.add_row("when", _short_ts(rec.get("ts")))
     tbl.add_row("signer", str(rec["signer"]))
     tbl.add_row("subject", str(rec.get("subject") or "-"))
     tbl.add_row("sealed", "yes" if rec.get("sealed") else "no")
     tbl.add_row("session", str(rec.get("session") or "(sealed)"))
 
-    local = rec.get("local") or {}
-    unsealed = local.get("unsealed")
-    if isinstance(unsealed, dict) and unsealed.get("rex_block"):
-        tbl.add_row("rex", f"[dim]{unsealed['rex_block']}[/dim]")
+    local = _as_dict(rec.get("local"))
+    unsealed = _as_dict(local.get("unsealed"))
+    if unsealed.get("rex_block"):
+        tbl.add_row("rex", str(unsealed["rex_block"]))
     if local.get("signer_identity"):
-        tbl.add_row("identity", f"{local['signer_identity']} [dim](allowed_signers)[/dim]")
-    pi_meta = local.get("pi")
-    if isinstance(pi_meta, dict):
-        tbl.add_row("pi log", f"[blue]{pi_meta['file']}[/blue]")
-        if pi_meta.get("cwd"):
-            tbl.add_row("pi cwd", str(pi_meta["cwd"]))
-        if pi_meta.get("model"):
-            tbl.add_row("pi model", f"[cyan]{pi_meta['model']}[/cyan]")
-    git_meta = local.get("git")
-    if isinstance(git_meta, dict):
-        tbl.add_row("git repo", git_meta["repo"])
-        tbl.add_row("git sha", f"[yellow]{git_meta['sha']}[/yellow]")
-        tbl.add_row("git author", git_meta["author"])
-        tbl.add_row("git subject", git_meta["subject"])
+        tbl.add_row("identity", str(local["signer_identity"]))
 
-    console.print(Panel(tbl, title=title, title_align="left", border_style="bright_black"))
+    pi_meta = _as_dict(local.get("pi"))
+    if pi_meta.get("file"):
+        display_path = _tilde_path(str(pi_meta["file"]))
+        line_suffix = f":{pi_meta['line']}" if pi_meta.get("line") else ""
+        tbl.add_row("log", f"[blue]{display_path}{line_suffix}[/blue]")
+        if pi_meta.get("cwd"):
+            tbl.add_row("cwd", _tilde_path(str(pi_meta["cwd"])))
+        if pi_meta.get("model"):
+            tbl.add_row("model", f"[cyan]{_short_model(pi_meta['model'])}[/cyan]")
+
+    git_meta = _as_dict(local.get("git"))
+    if git_meta:
+        tbl.add_row(
+            "git",
+            f"{git_meta['repo']} [yellow]{str(git_meta['sha'])[:10]}[/yellow] "
+            f"{git_meta['subject']}",
+        )
+        tbl.add_row("author", str(git_meta.get("author") or "-"))
+
+    console.print(tbl)
 
 
 def render_git_log(
@@ -257,14 +289,13 @@ def render_gh_list(
     for item in items:
         rec = item.get("provenance")
         if isinstance(rec, dict):
-            unsealed = (rec.get("local") or {}).get("unsealed") or {}
-            ext = rec.get("ext") or {}
+            unsealed = _as_dict(_as_dict(rec.get("local")).get("unsealed"))
+            ext = _as_dict(rec.get("ext"))
             agent = unsealed.get("agent") or ext.get("agent")
             model = unsealed.get("model") or ext.get("model")
             sid = str(rec.get("session") or "")
             if agent and model:
-                short_model = str(model).rsplit("/", 1)[-1]
-                badge = f"[green]✓ {agent} · {short_model}[/green]"
+                badge = f"[green]✓ {agent} · {_short_model(model)}[/green]"
             elif sid:
                 color = _session_color(sid)
                 badge = f"[{color}]✓ agent:{short_session(sid)}[/{color}]"
@@ -283,16 +314,12 @@ def render_gh_list(
     console.print(tbl)
 
 
-def _as_dict(value: object) -> dict[str, Any]:
-    return value if isinstance(value, dict) else {}
-
-
 def render_session_tree(session_id: str, records: list[dict[str, Any]]) -> None:
     color = _session_color(session_id)
     first = records[0] if records else {}
     local0 = _as_dict(first.get("local"))
     unsealed0 = _as_dict(local0.get("unsealed"))
-    actor_parts = [unsealed0.get("agent"), unsealed0.get("model")]
+    actor_parts = [unsealed0.get("agent"), _short_model(unsealed0.get("model"))]
     actor_str = " · ".join(str(p) for p in actor_parts if p)
     header = f"[{color} bold]session {session_id}[/{color} bold]"
     if actor_str:
@@ -303,22 +330,25 @@ def render_session_tree(session_id: str, records: list[dict[str, Any]]) -> None:
         tree.add(f"[dim]rex:[/dim] {unsealed0['rex_block']}")
     pi_meta = _as_dict(local0.get("pi"))
     if pi_meta.get("file"):
-        tree.add(f"[dim]pi log:[/dim] [blue]{pi_meta['file']}[/blue]")
+        tree.add(f"[dim]log:[/dim] [blue]{_tilde_path(str(pi_meta['file']))}[/blue]")
 
     entries_branch = tree.add(f"[bold]attestations ({len(records)})[/bold]")
     for r in records:
         sig = "[green]✓[/green]" if r["verified"] else "[red]✗[/red]"
         loc = _as_dict(r.get("local"))
         git_meta = _as_dict(loc.get("git"))
+        event_desc = _describe_event(r, loc)
         if git_meta:
             desc = (
                 f"[yellow]{str(git_meta['sha'])[:8]}[/yellow] {git_meta['subject']} "
                 f"[dim]({git_meta['repo']})[/dim]"
             )
+        elif event_desc:
+            desc = event_desc
         else:
             desc = f"[dim]subject={str(r.get('subject') or '')[:14]}…[/dim]"
         node = entries_branch.add(
-            f"{sig} [dim]{r['ts']}[/dim]  [bold]{r['id'][:12]}[/bold]  {desc}"
+            f"{sig} [dim]{_short_ts(r['ts'])}[/dim]  [bold]{r['id'][:12]}[/bold]  {desc}"
         )
         for rel in r.get("relations") or []:
             if isinstance(rel, dict):
@@ -328,44 +358,43 @@ def render_session_tree(session_id: str, records: list[dict[str, Any]]) -> None:
 
 
 def render_doctor(info: dict[str, Any]) -> None:
-    tbl = Table.grid(padding=(0, 2))
-    tbl.add_column(style="dim", justify="right", no_wrap=True)
-    tbl.add_column()
+    console.print("[bold]colo doctor[/bold]")
+    tbl = _kv_table()
 
-    tbl.add_row("cache db", str(info["db_path"]))
+    tbl.add_row("cache", _tilde_path(str(info["db_path"])))
     remote_status = (
         "[green]reachable[/green]"
         if info["remote_ok"] is True
         else ("[red]unreachable[/red]" if info["remote_ok"] is False else "[dim]disabled[/dim]")
     )
     tbl.add_row("remote", f"{info['remote'] or '(disabled)'}  {remote_status}")
-    if info.get("server_info"):
-        algs = ", ".join(info["server_info"].get("algorithms") or [])
-        tbl.add_row("algorithms", f"[dim]{algs}[/dim]")
-    tbl.add_row("signing key", str(info["signing_key"] or "[red]MISSING[/red]"))
-    tbl.add_row("signer", str(info["signer"] or "-"))
-    if info.get("key_policy_ok") is False:
-        tbl.add_row("key policy", "[red]DISALLOWED (P-256 or RSA < 3072)[/red]")
-    elif info.get("key_policy_ok") is True:
-        tbl.add_row("key policy", "[green]CNSA 2.0 floor ok[/green]")
+
+    signing_key = info.get("signing_key")
+    key_display = _tilde_path(str(signing_key)) if signing_key else "[red]MISSING[/red]"
+    policy_badge = (
+        "  [green]✓ ok[/green]"
+        if info.get("key_policy_ok") is True
+        else (
+            "  [red]✗ disallowed (P-256 or RSA < 3072)[/red]"
+            if info.get("key_policy_ok") is False
+            else ""
+        )
+    )
+    tbl.add_row("signing key", f"{key_display}{policy_badge}")
 
     seal_pub = info.get("seal_public_key")
-    seal_path = info.get("seal_key_path")
+    seal_path = _tilde_path(str(info.get("seal_key_path") or ""))
     if seal_pub:
-        tbl.add_row("seal key", f"[green]{seal_pub[:24]}…[/green] [dim]({seal_path})[/dim]")
+        tbl.add_row("seal key", f"[green]present[/green]  [dim]({seal_path})[/dim]")
     elif info.get("needs_seal_key"):
         tbl.add_row(
             "seal key",
-            "[yellow]missing[/yellow] [dim](agent/1Password SSH keys cannot decrypt age)[/dim]",
+            "[yellow]missing[/yellow]  [dim](agent/1Password SSH keys cannot decrypt age)[/dim]",
         )
     else:
-        tbl.add_row("seal key", "[dim]using on-disk SSH key (optional: colo keys init)[/dim]")
+        tbl.add_row("seal key", "[dim]using SSH key (optional: colo keys init)[/dim]")
 
     rcpt_count = info.get("recipients_count", 0)
-    tbl.add_row("recipients", f"{rcpt_count} active [dim](colo keys list)[/dim]")
+    tbl.add_row("recipients", f"{rcpt_count} active  [dim](colo keys list)[/dim]")
 
-    console.print(
-        Panel(
-            tbl, title="[bold]colo doctor[/bold]", title_align="left", border_style="bright_black"
-        )
-    )
+    console.print(tbl)
