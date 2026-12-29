@@ -1,249 +1,315 @@
 /**
- * Interactive live demo & lookup-only web explorer for Colophon.
- * Demonstrates the 3-lens contextual enrichment model on real live data,
- * plus client-side SHA-256 lookup against /api/v1/index/retrieve.
+ * Minimal, server-rendered HTML pages for Colophon (2005-simple web).
+ * - GET /         Lookup CTA + plain explanation of Colophon
+ * - GET /e/:id    Deep-linkable, shareable view of a single attestation
+ * - GET /docs     Plain HTML API reference + OpenAPI 3.1 link
  */
 
-export const EXPLORER_HTML = `<!doctype html>
+import { decodeStatement, SSHSIG_NAMESPACE, SUPPORTED_ALGORITHMS } from './dsse.ts';
+import type { LogEntry } from './ledger_do.ts';
+
+const BASE_CSS = `
+  :root { color-scheme: light dark; }
+  body {
+    max-width: 720px;
+    margin: 40px auto;
+    padding: 0 18px 64px;
+    font: 14px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+    color: CanvasText;
+    background: Canvas;
+  }
+  code, pre, input, .mono {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  }
+  header { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 28px; border-bottom: 1px solid color-mix(in srgb, CanvasText 15%, transparent); padding-bottom: 12px; }
+  header h1 { font-size: 18px; margin: 0; }
+  header h1 a { color: inherit; text-decoration: none; }
+  nav { display: flex; gap: 14px; font-size: 13px; }
+  a { color: LinkText; }
+  h2 { font-size: 15px; margin: 28px 0 8px; }
+  p { margin: 8px 0 12px; }
+  .muted { opacity: 0.68; font-size: 13px; }
+  form { display: flex; gap: 8px; margin: 12px 0 8px; }
+  input[type="text"] {
+    flex: 1;
+    padding: 8px 10px;
+    font-size: 13px;
+    border: 1px solid color-mix(in srgb, CanvasText 28%, transparent);
+    border-radius: 4px;
+    background: transparent;
+    color: inherit;
+  }
+  button {
+    padding: 8px 14px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    border: 1px solid color-mix(in srgb, CanvasText 28%, transparent);
+    border-radius: 4px;
+    background: color-mix(in srgb, CanvasText 10%, transparent);
+    color: inherit;
+  }
+  .examples { font-size: 12px; margin-bottom: 16px; }
+  .examples a { margin-right: 10px; }
+  table.kv { width: 100%; border-collapse: collapse; margin: 14px 0; font-size: 13px; }
+  table.kv th, table.kv td { text-align: left; padding: 6px 8px; border-bottom: 1px solid color-mix(in srgb, CanvasText 12%, transparent); vertical-align: top; }
+  table.kv th { width: 110px; opacity: 0.68; font-weight: 500; white-space: nowrap; }
+  table.kv td { word-break: break-all; }
+  .box { border: 1px solid color-mix(in srgb, CanvasText 18%, transparent); border-radius: 4px; padding: 12px 14px; margin: 12px 0; }
+  pre { overflow-x: auto; padding: 10px 12px; border: 1px solid color-mix(in srgb, CanvasText 15%, transparent); border-radius: 4px; font-size: 12px; line-height: 1.45; }
+  footer { margin-top: 40px; padding-top: 12px; border-top: 1px solid color-mix(in srgb, CanvasText 15%, transparent); font-size: 12px; opacity: 0.7; }
+`;
+
+function esc(s: string): string {
+  return s
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
+}
+
+function layout(title: string, body: string): string {
+  return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>Colophon — Cryptographic Provenance for AI-Authored Work</title>
-<style>
-  :root {
-    color-scheme: dark;
-    --bg: #0d1117;
-    --card: #161b22;
-    --card2: #0f141b;
-    --border: #30363d;
-    --fg: #e6edf3;
-    --muted: #8b949e;
-    --blue: #58a6ff;
-    --green: #3fb950;
-    --purple: #bc8cff;
-    --amber: #d29922;
-  }
-  * { box-sizing: border-box; }
-  body { margin: 0; font: 14px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; background: var(--bg); color: var(--fg); }
-  code, pre, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
-  main { max-width: 920px; margin: 40px auto 80px; padding: 0 20px; }
-  header { margin-bottom: 32px; }
-  h1 { font-size: 26px; margin: 0 0 8px; letter-spacing: -0.02em; }
-  .tagline { color: var(--muted); font-size: 15px; margin: 0; max-width: 680px; }
-  .section { margin-top: 36px; }
-  .section-label { font-size: 12px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); margin: 0 0 12px; font-weight: 600; }
-
-  /* Interactive 3-lens switcher */
-  .tabs { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
-  .tab { padding: 8px 14px; border-radius: 6px; border: 1px solid var(--border); background: var(--card); color: var(--muted); cursor: pointer; font-size: 13px; font-weight: 600; transition: all .15s; }
-  .tab:hover { color: var(--fg); border-color: #484f58; }
-  .tab.active[data-lens="public"] { color: var(--blue); border-color: var(--blue); background: rgba(88,166,255,.08); }
-  .tab.active[data-lens="colleague"] { color: var(--green); border-color: var(--green); background: rgba(63,185,80,.08); }
-  .tab.active[data-lens="owner"] { color: var(--purple); border-color: var(--purple); background: rgba(188,140,255,.08); }
-
-  .stage { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 18px 20px; }
-  .stage-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; padding-bottom: 12px; border-bottom: 1px solid var(--border); }
-  .pill { display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 600; }
-  .pill-blue { background: rgba(88,166,255,.12); color: var(--blue); border: 1px solid rgba(88,166,255,.35); }
-  .pill-green { background: rgba(63,185,80,.12); color: var(--green); border: 1px solid rgba(63,185,80,.35); }
-  .pill-purple { background: rgba(188,140,255,.12); color: var(--purple); border: 1px solid rgba(188,140,255,.35); }
-  .pill-amber { background: rgba(210,153,34,.12); color: var(--amber); border: 1px solid rgba(210,153,34,.35); }
-
-  pre.code { background: var(--card2); border: 1px solid var(--border); border-radius: 6px; padding: 12px 14px; overflow-x: auto; font-size: 12px; line-height: 1.5; margin: 10px 0 0; color: #c9d1d9; }
-  .gh-mock { background: var(--card2); border: 1px solid var(--border); border-radius: 8px; padding: 14px 16px; margin-top: 10px; }
-  .gh-title { font-size: 15px; font-weight: 600; margin: 0 0 6px; }
-  .gh-meta { font-size: 12px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-  .kv { display: grid; grid-template-columns: 110px 1fr; gap: 6px 12px; font-size: 12.5px; margin-top: 12px; }
-  .kv .k { color: var(--muted); }
-  .note { color: var(--muted); font-size: 13px; margin: 12px 0 0; }
-
-  /* Live lookup */
-  form { display: flex; gap: 8px; margin-bottom: 10px; }
-  input { flex: 1; padding: 10px 12px; background: var(--card); border: 1px solid var(--border); color: var(--fg); border-radius: 6px; font: 13px ui-monospace, SFMono-Regular, Menlo, monospace; }
-  input:focus { outline: none; border-color: var(--blue); }
-  button.primary { padding: 10px 18px; background: var(--blue); color: #0d1117; border: 0; border-radius: 6px; font-size: 13px; font-weight: 700; cursor: pointer; }
-  .examples { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; align-items: center; }
-  .ex-btn { background: transparent; border: 1px solid var(--border); color: var(--muted); padding: 4px 9px; border-radius: 5px; font: 11.5px ui-monospace, SFMono-Regular, Menlo, monospace; cursor: pointer; }
-  .ex-btn:hover { color: var(--fg); border-color: var(--blue); }
-  .result-card { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 14px 16px; margin-top: 10px; }
-  .row { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; align-items: center; }
-  a { color: var(--blue); text-decoration: none; }
-  a:hover { text-decoration: underline; }
-  .muted { color: var(--muted); font-size: 12px; }
-  footer { margin-top: 48px; padding-top: 18px; border-top: 1px solid var(--border); display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px; color: var(--muted); font-size: 12px; }
-</style>
+<title>${esc(title)}</title>
+<style>${BASE_CSS}</style>
 </head>
 <body>
-<main>
-  <header>
-    <h1>Colophon</h1>
-    <p class="tagline">Lookup-only cryptographic provenance for AI-authored work. One signed DSSE record on the server; every viewer enriches it using only the context they already have access to.</p>
-  </header>
+<header>
+  <h1><a href="/">colophon</a></h1>
+  <nav>
+    <a href="/">Lookup</a>
+    <a href="/docs">API Docs</a>
+    <a href="/api/v1/openapi.json">OpenAPI</a>
+    <a href="https://github.com/mattrobenolt/colophon">GitHub</a>
+  </nav>
+</header>
+${body}
+<footer>
+  DSSE + in-toto Statement v1 · <a href="/api/v1/info">/api/v1/info</a>
+</footer>
+</body>
+</html>`;
+}
 
-  <section class="section">
-    <div class="section-label">Same record, three viewers</div>
-    <div class="tabs">
-      <button class="tab active" data-lens="public">Stranger</button>
-      <button class="tab" data-lens="colleague">Colleague / GitHub</button>
-      <button class="tab" data-lens="owner">You &amp; your agents</button>
-    </div>
-    <div class="stage" id="lens-stage"></div>
-  </section>
+export const HOME_HTML = layout(
+  'Colophon — Provenance Lookup',
+  `
+<form id="lookup">
+  <input id="q" type="text" placeholder="Entry ID, commit SHA, GitHub PR/issue URL, owner/repo#num, or URI" autofocus />
+  <button type="submit">Lookup</button>
+</form>
+<div class="examples muted">
+  Examples:
+  <a href="/e/d370e000ec39">entry d370e000ec39</a>
+  <a href="#q=https%3A%2F%2Fgithub.com%2Fmattrobenolt%2Fcolophon%2Fpull%2F3" class="ex" data-q="https://github.com/mattrobenolt/colophon/pull/3">PR #3</a>
+  <a href="#q=ecd3d5dded35743c4420e4e83d25e0f4b6a15e7f" class="ex" data-q="ecd3d5dded35743c4420e4e83d25e0f4b6a15e7f">commit ecd3d5d</a>
+</div>
+<div id="status" class="muted mono"></div>
+<div id="results"></div>
 
-  <section class="section">
-    <div class="section-label">Live lookup (hashed in your browser)</div>
-    <form id="lookup">
-      <input id="q" placeholder="commit SHA, https://github.com/owner/repo/pull/1, or linear:uuid:..." />
-      <button class="primary" type="submit">Lookup</button>
-    </form>
-    <div class="examples">
-      <span class="muted">Live examples:</span>
-      <button class="ex-btn" data-q="https://github.com/mattrobenolt/colophon/pull/1">PR #1</button>
-      <button class="ex-btn" data-q="17da8f2ad7bd9f339fdae07a81cf0598073328dd">Squash commit 17da8f2</button>
-      <button class="ex-btn" data-q="0000000000000000000000000000000000000000">Unknown SHA</button>
-    </div>
-    <div id="lookup-status" class="muted"></div>
-    <div id="lookup-results"></div>
-  </section>
+<h2>What is Colophon?</h2>
+<p>
+  When coding agents open pull requests, file issues, and push commits under your personal account,
+  attribution gets lost. Coworkers assume you hold the context, and you have no way to trace an
+  artifact back to the agent session that created it.
+</p>
+<p>
+  Colophon is a lookup-only provenance store built on <strong>DSSE</strong> and
+  <strong>in-toto Statement v1</strong>. Tools stamp artifacts with signed attestations keyed by
+  hashed identifiers (commits, PRs, issues, comments, Linear tickets, or any custom URI).
+  Each viewer enriches the result locally using whatever access they already have:
+</p>
+<ul>
+  <li><strong>Coworkers &amp; CI</strong> verify the signing key against GitHub keys to confirm an agent authored a PR or commit, plus any opt-in metadata like tool and model.</li>
+  <li><strong>You &amp; your agents</strong> decrypt the optional <code>age</code>-sealed payload locally to recover the session ID, jump straight to the transcript, or resume the session with <code>colo open</code>.</li>
+</ul>
+<p>
+  Install the CLI: <code>uv tool install "git+https://github.com/mattrobenolt/colophon#subdirectory=cli"</code>
+  or read the <a href="/docs">API documentation</a>.
+</p>
 
-  <footer>
-    <span>DSSE + in-toto v1 · OpenSSH SSHSIG (P-384/521, Ed25519, RSA≥3072) + FIPS 204 ML-DSA-65/87</span>
-    <span><a href="/api/v1/info">/api/v1/info</a> · <a href="https://github.com/mattrobenolt/colophon">GitHub</a></span>
-  </footer>
-</main>
 <script>
-const LENSES = {
-  public: () => \`
-    <div class="stage-head">
-      <div><strong>What the server actually stores</strong></div>
-      <span class="muted mono">DSSE + in-toto v1</span>
-    </div>
-    <pre class="code mono">{
-  "_type": "https://in-toto.io/Statement/v1",
-  "predicateType": "https://github.com/mattrobenolt/colophon/provenance/v1",
-  "subject": [{ "name": "primary", "digest": { "sha256": "7d3a4083bfd7c4c1...6c503ee" } }],
-  "predicate": {
-    "session": "01a2bf3f-f5c0-7641-ac7d-ec921a290520",   // or age-encrypted
-    "ts": "2026-12-29T03:57:55Z"
-  }
-}</pre>
-    <p class="note">No repo names, no titles, no usernames, no public feed. Without already holding the commit or PR, there is nothing to find.</p>
-  \`,
-  colleague: () => \`
-    <div class="stage-head">
-      <div><strong>What a colleague or GitHub sees</strong></div>
-      <span class="pill pill-green">✓ Key verified via GitHub</span>
-    </div>
-    <div class="gh-mock">
-      <div class="gh-title">feat: GitHub enrichment &amp; client-side relations traversal <span class="muted">#1</span></div>
-      <div class="gh-meta">
-        <span class="pill pill-purple">Merged</span>
-        <span>@mattrobenolt merged <code class="mono">17da8f2</code> into <code class="mono">main</code></span>
-        <span class="pill pill-green">✓ Agent-authored</span>
-      </div>
-      <div class="kv mono">
-        <div class="k">lookup</div><div>sha256("github:pr:mattrobenolt/colophon#1")</div>
-        <div class="k">verified</div><div>signer key ∈ github.com/mattrobenolt.keys</div>
-        <div class="k">squash</div><div>commit 17da8f2 → squashed_from → PR #1</div>
-      </div>
-    </div>
-    <p class="note">Coworkers and triage bots immediately know an agent opened the PR instead of assuming you hold the context.</p>
-  \`,
-  owner: () => \`
-    <div class="stage-head">
-      <div><strong>What you &amp; your agents see locally</strong></div>
-      <span class="pill pill-purple">Local logs + age unseal</span>
-    </div>
-    <div class="kv mono">
-      <div class="k">session</div><div>01a2bf3f-f5c0-7641-ac7d-ec921a290520</div>
-      <div class="k">pi log</div><div>~/.pi/agent/sessions/--colophon--/2026-12-29..._01a2bf3f.jsonl</div>
-      <div class="k">model</div><div>google/gemini-4-neon</div>
-      <div class="k">cwd</div><div>/Users/matt/code/colophon</div>
-      <div class="k">next</div><div style="color:var(--purple)">Issue closed → wake session 01a2bf3f with full context</div>
-    </div>
-    <p class="note">Your CLI maps the opaque session ID straight to the local transcript, and can resume the exact session when an issue gets resolved.</p>
-  \`
-};
-
-function setLens(name) {
-  document.querySelectorAll(".tab").forEach(b => b.classList.toggle("active", b.dataset.lens === name));
-  document.getElementById("lens-stage").innerHTML = LENSES[name]();
-}
-document.querySelectorAll(".tab").forEach(b => b.addEventListener("click", () => setLens(b.dataset.lens)));
-setLens("public");
-
 async function sha256(str) {
-  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(str));
-  return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, "0")).join("");
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(str));
+  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-async function candidateHashes(raw) {
+async function resolveInput(raw) {
   const t = raw.trim();
-  if (/^[0-9a-f]{64}$/i.test(t)) return [{ uri: "(raw digest)", hash: t.toLowerCase() }];
-  const ghUrl = t.match(/https?:\\/\\/github\\.com\\/([^\\/\\s]+)\\/([^\\/\\s]+)\\/(issues|pull)\\/(\\d+)(?:#([^\\s]+))?/);
+  if (/^[0-9a-f]{12,39}$/iu.test(t)) return { type: 'entry', id: t.toLowerCase() };
+  if (/^[0-9a-f]{64}$/iu.test(t)) return { type: 'hash', hashes: [t.toLowerCase()], label: t.toLowerCase() };
+  const ghUrl = t.match(/https?:\\/\\/github\\.com\\/([^\\/\\s]+)\\/([^\\/\\s]+)\\/(issues|pull)\\/(\\d+)(?:#([^\\s]+))?/u);
   if (ghUrl) {
-    const repo = (ghUrl[1] + "/" + ghUrl[2]).toLowerCase();
+    const repo = (ghUrl[1] + '/' + ghUrl[2]).toLowerCase();
     const num = ghUrl[4], frag = ghUrl[5];
-    const k = frag ? (frag.startsWith("pullrequestreview-") ? "review" : "comment") : (ghUrl[3] === "pull" ? "pr" : "issue");
-    const uri = "github:" + k + ":" + repo + "#" + num + (frag ? ":" + frag : "");
-    return [{ uri, hash: await sha256(uri) }];
+    const k = frag ? (frag.startsWith('pullrequestreview-') ? 'review' : 'comment') : (ghUrl[3] === 'pull' ? 'pr' : 'issue');
+    const uri = 'github:' + k + ':' + repo + '#' + num + (frag ? ':' + frag : '');
+    return { type: 'hash', hashes: [await sha256(uri)], label: uri };
   }
-  const ref = t.match(/^([^\\/\\s]+\\/[^#\\s]+)#(\\d+)$/);
+  const ref = t.match(/^([^\\/\\s]+\\/[^#\\s]+)#(\\d+)$/u);
   if (ref) {
     const repo = ref[1].toLowerCase(), num = ref[2];
-    const u1 = "github:pr:" + repo + "#" + num, u2 = "github:issue:" + repo + "#" + num;
-    return [{ uri: u1, hash: await sha256(u1) }, { uri: u2, hash: await sha256(u2) }];
+    const u1 = 'github:pr:' + repo + '#' + num, u2 = 'github:issue:' + repo + '#' + num;
+    return { type: 'hash', hashes: [await sha256(u1), await sha256(u2)], label: repo + '#' + num };
   }
-  if (/^[0-9a-f]{40}$/i.test(t)) {
-    const uri = "git:commit:" + t.toLowerCase();
-    return [{ uri, hash: await sha256(uri) }];
+  if (/^[0-9a-f]{40}$/iu.test(t)) {
+    const uri = 'git:commit:' + t.toLowerCase();
+    return { type: 'hash', hashes: [await sha256(uri)], label: uri };
   }
-  return [{ uri: t, hash: await sha256(t) }];
+  return { type: 'hash', hashes: [await sha256(t)], label: t };
+}
+
+function renderEntryBox(entry) {
+  const stmt = JSON.parse(atob(entry.envelope.payload));
+  const p = stmt.predicate || {};
+  const ext = p.ext || {};
+  const actor = [ext.agent, ext.model].filter(Boolean).join(' · ');
+  const shortId = entry.id.slice(0, 12);
+  return '<div class="box">' +
+    '<div><strong><a href="/e/' + shortId + '">entry ' + shortId + '</a></strong> ' +
+    '<span class="muted">· ' + (p.ts || entry.ingestedAt || '') + '</span></div>' +
+    (actor ? '<div class="mono" style="margin-top:4px">actor: ' + actor + '</div>' : '') +
+    '<div class="muted mono" style="margin-top:4px">session: ' + (p.session || (p.sealed ? '(age-sealed)' : '(none)')) +
+    ' · <a href="/e/' + shortId + '">inspect</a> · <a href="/api/v1/log/entries/' + entry.id + '">raw dsse</a></div>' +
+    '</div>';
 }
 
 async function runLookup(raw) {
-  const status = document.getElementById("lookup-status");
-  const out = document.getElementById("lookup-results");
+  const status = document.getElementById('status');
+  const out = document.getElementById('results');
   if (!raw.trim()) return;
-  const cands = await candidateHashes(raw);
-  status.textContent = "Client hashed " + cands[0].uri + " → " + cands[0].hash.slice(0, 24) + "… (server never saw the plaintext input)";
-  const res = await fetch("/api/v1/index/retrieve", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ hashes: cands.map(c => c.hash) }),
+  const parsed = await resolveInput(raw);
+  if (parsed.type === 'entry') {
+    location.href = '/e/' + encodeURIComponent(parsed.id);
+    return;
+  }
+  status.textContent = 'Hashed ' + parsed.label + ' → ' + parsed.hashes[0].slice(0, 16) + '…';
+  const res = await fetch('/api/v1/index/retrieve', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ hashes: parsed.hashes }),
   });
   const data = await res.json();
   const found = Object.values(data.results || {}).flat();
-  if (!found.length) {
-    out.innerHTML = '<div class="result-card muted">No attestation found for digest ' + cands[0].hash.slice(0, 24) + '…</div>';
-    return;
-  }
-  out.innerHTML = found.map(entry => {
-    const stmt = JSON.parse(atob(entry.envelope.payload));
-    const p = stmt.predicate;
-    const rels = (p.relations || []).map(r => r.type + " → " + r.digest.slice(0, 14) + "…").join(", ");
-    return '<div class="result-card">' +
-      '<div class="row">' +
-      '<div><span class="pill pill-green">✓ Signed DSSE entry</span> <code class="mono" style="margin-left:8px">' + entry.id.slice(0, 16) + '…</code></div>' +
-      '<div class="muted mono">ingested ' + entry.ingestedAt + '</div></div>' +
-      '<div class="kv mono">' +
-      '<div class="k">session</div><div>' + (p.session || (p.sealed ? "(age-sealed)" : "(omitted)")) + '</div>' +
-      '<div class="k">subject</div><div>' + stmt.subject[0].digest.sha256.slice(0, 32) + '…</div>' +
-      (rels ? '<div class="k">relations</div><div>' + rels + '</div>' : '') +
-      '<div class="k">raw dsse</div><div><a href="/api/v1/log/entries/' + entry.id + '">/api/v1/log/entries/' + entry.id.slice(0, 12) + '…</a></div>' +
-      '</div></div>';
-  }).join("");
+  out.innerHTML = found.length
+    ? found.map(renderEntryBox).join('')
+    : '<p class="muted">No attestation found for ' + parsed.hashes[0].slice(0, 16) + '…</p>';
 }
 
-document.getElementById("lookup").addEventListener("submit", e => {
+document.getElementById('lookup').addEventListener('submit', (e) => {
   e.preventDefault();
-  runLookup(document.getElementById("q").value);
+  runLookup(document.getElementById('q').value);
 });
-document.querySelectorAll(".ex-btn").forEach(b => b.addEventListener("click", () => {
-  document.getElementById("q").value = b.dataset.q;
-  runLookup(b.dataset.q);
-}));
+document.querySelectorAll('a.ex').forEach((a) => {
+  a.addEventListener('click', (e) => {
+    e.preventDefault();
+    document.getElementById('q').value = a.dataset.q;
+    runLookup(a.dataset.q);
+  });
+});
 </script>
-</body>
-</html>`;
+`,
+);
+
+export function renderEntryPage(entry: LogEntry, signerFp: string): string {
+  const stmt = decodeStatement(entry.envelope);
+  const p = stmt.predicate;
+  const ext = p.ext && typeof p.ext === 'object' ? p.ext : null;
+  const shortId = entry.id.slice(0, 12);
+
+  const rows: Array<[string, string]> = [
+    ['entry', `<span class="mono">${esc(entry.id)}</span>`],
+    ['timestamp', `<span class="mono">${esc(p.ts)}</span>`],
+    ['ingested', `<span class="mono">${esc(entry.ingestedAt)}</span>`],
+    ['signer', `<span class="mono">${esc(signerFp)}</span>`],
+    [
+      'session',
+      p.session
+        ? `<span class="mono">${esc(p.session)}</span>`
+        : p.sealed
+          ? '<span class="muted">(age-sealed)</span>'
+          : '<span class="muted">(none)</span>',
+    ],
+  ];
+
+  if (ext) {
+    for (const [k, v] of Object.entries(ext)) {
+      rows.push([esc(k), `<strong class="mono">${esc(String(v))}</strong>`]);
+    }
+  }
+
+  for (const s of stmt.subject) {
+    rows.push([`subject (${esc(s.name)})`, `<span class="mono">${esc(s.digest.sha256)}</span>`]);
+  }
+
+  for (const rel of p.relations ?? []) {
+    rows.push([`relation (${esc(rel.type)})`, `<span class="mono">${esc(rel.digest)}</span>`]);
+  }
+
+  const trs = rows.map(([k, v]) => `<tr><th>${k}</th><td>${v}</td></tr>`).join('\n');
+
+  return layout(
+    `Colophon Entry ${shortId}`,
+    `
+<h2>Entry <span class="mono">${esc(shortId)}</span></h2>
+<table class="kv">
+${trs}
+</table>
+<p class="muted">
+  <a href="/api/v1/log/entries/${esc(entry.id)}">Raw DSSE JSON</a> ·
+  Verify locally: <code>colo verify ${esc(shortId)} --github-user &lt;author&gt;</code> ·
+  Inspect locally: <code>colo inspect ${esc(shortId)}</code>
+</p>
+`,
+  );
+}
+
+export function renderNotFoundPage(id: string, status: number, message: string): string {
+  return layout(
+    `Entry ${id} — ${status}`,
+    `
+<h2>Entry <span class="mono">${esc(id)}</span></h2>
+<p>${esc(message)}</p>
+<p><a href="/">Back to lookup</a></p>
+`,
+  );
+}
+
+export const DOCS_HTML = layout(
+  'Colophon API Documentation',
+  `
+<h2>API Reference (v1)</h2>
+<p>
+  Machine-readable spec: <a href="/api/v1/openapi.json"><code>GET /api/v1/openapi.json</code></a> (OpenAPI 3.1.0).
+  Full wire specification: <a href="https://github.com/mattrobenolt/colophon/blob/main/docs/SPEC.md"><code>docs/SPEC.md</code></a>.
+</p>
+
+<h2>GET /api/v1/info</h2>
+<p>Returns service version, SSHSIG namespace (<code>${esc(SSHSIG_NAMESPACE)}</code>), and accepted algorithms:</p>
+<pre>${esc(JSON.stringify(SUPPORTED_ALGORITHMS, null, 2))}</pre>
+
+<h2>POST /api/v1/log/entries</h2>
+<p>Submit one DSSE envelope (or <code>{ "entries": [...] }</code>, up to 100). Each envelope must contain one valid signature over DSSE PAE bytes for an in-toto Statement v1.</p>
+<pre>curl -X POST https://colophon.m-a8f.workers.dev/api/v1/log/entries \\
+  -H 'Content-Type: application/json' \\
+  -d '{"payloadType":"application/vnd.in-toto+json","payload":"...","signatures":[{"keyid":"...","sig":"..."}]}'</pre>
+
+<h2>GET /api/v1/log/entries/:id</h2>
+<p>Fetch one immutable DSSE entry by full 64-hex content hash or unambiguous 12+ hex prefix. Returns <code>409</code> if ambiguous, <code>404</code> if not found.</p>
+<pre>curl https://colophon.m-a8f.workers.dev/api/v1/log/entries/d370e000ec39</pre>
+
+<h2>POST /api/v1/index/retrieve</h2>
+<p>Exact-match direct lookup by hashed subject URIs (up to 100) or an unsealed session ID (&ge; 8 chars, no wildcards).</p>
+<pre>curl -X POST https://colophon.m-a8f.workers.dev/api/v1/index/retrieve \\
+  -H 'Content-Type: application/json' \\
+  -d '{"hashes":["c2fe4ade807eccc6d756a147dccbd2ec0f9be8285574c545316e6ac8f64f0059"]}'</pre>
+
+<h2>GET /e/:id</h2>
+<p>Shareable HTML view of a single attestation by 12..64 hex entry ID.</p>
+`,
+);
