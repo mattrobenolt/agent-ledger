@@ -17,7 +17,15 @@ from .core.db import LedgerDB, default_db_path
 from .core.enrich import normalize_entry
 from .core.models import SCHEMA_MODELS
 from .core.record import record_attestation
-from .core.seal import default_seal_key_path, generate_seal_key
+from .core.seal import (
+    add_recipient,
+    default_recipients_path,
+    default_seal_key_path,
+    generate_seal_key,
+    read_seal_public_key,
+    remove_recipient,
+    resolve_recipients,
+)
 from .core.server import make_server
 from .core.signing import read_pubkey_line, resolve_signing_key, ssh_pubkey_fingerprint
 from .core.spec import decode_statement, subject_hash
@@ -592,6 +600,82 @@ def serve(host: str, port: int, db: str) -> None:
     finally:
         httpd.server_close()
         store.close()
+
+
+@main.group("keys")
+def keys_group() -> None:
+    """Manage local age seal keys and multi-machine encryption recipients."""
+
+
+@keys_group.command("init")
+@click.option("-o", "--output", "output_path", default=None, help="Output seal key path.")
+@click.option("--force", is_flag=True, help="Overwrite an existing seal key.")
+@click.option("--json", "as_json", is_flag=True)
+def keys_init(output_path: str | None, force: bool, as_json: bool) -> None:
+    """Generate a native age X25519 seal key at ~/.config/colophon/seal.key."""
+    dest = Path(output_path).expanduser() if output_path else None
+    try:
+        path, pubkey = generate_seal_key(dest, force=force)
+    except FileExistsError as exc:
+        raise click.ClickException(str(exc)) from exc
+    if as_json:
+        click.echo(json.dumps({"path": str(path), "public_key": pubkey}, indent=2))
+        return
+    click.echo(f"wrote {path} (0600)")
+    click.echo(f"public key: {pubkey}")
+
+
+@keys_group.command("add")
+@click.argument("key_or_path")
+@click.option("--json", "as_json", is_flag=True)
+def keys_add(key_or_path: str, as_json: bool) -> None:
+    """Add an age1... or SSH public key (or .pub file) as a seal recipient."""
+    try:
+        added = add_recipient(key_or_path)
+    except Exception as exc:
+        raise click.ClickException(str(exc)) from exc
+    dest = default_recipients_path()
+    if as_json:
+        click.echo(json.dumps({"added": added, "recipients_file": str(dest)}, indent=2))
+        return
+    click.echo(f"added to {dest}: {added[:48]}{'…' if len(added) > 48 else ''}")
+
+
+@keys_group.command("remove")
+@click.argument("pattern")
+@click.option("--json", "as_json", is_flag=True)
+def keys_remove(pattern: str, as_json: bool) -> None:
+    """Remove recipients matching a key or prefix from ~/.config/colophon/recipients."""
+    count = remove_recipient(pattern)
+    if as_json:
+        click.echo(json.dumps({"removed": count}, indent=2))
+        raise SystemExit(0 if count else 1)
+    click.echo(f"removed {count} recipient(s)")
+    raise SystemExit(0 if count else 1)
+
+
+@keys_group.command("list")
+@click.option("--json", "as_json", is_flag=True)
+def keys_list(as_json: bool) -> None:
+    """List local seal key and active encryption recipients."""
+    seal_path = default_seal_key_path()
+    seal_pub = read_seal_public_key(seal_path)
+    key_ref = resolve_signing_key()
+    ssh_pub = read_pubkey_line(key_ref) if key_ref else None
+    rcpts = resolve_recipients(ssh_pub)
+    payload = {
+        "seal_key_path": str(seal_path),
+        "seal_public_key": seal_pub,
+        "recipients_file": str(default_recipients_path()),
+        "active_recipients": rcpts,
+    }
+    if as_json:
+        click.echo(json.dumps(payload, indent=2))
+        return
+    click.echo(f"seal key:   {seal_path} ({seal_pub or 'not created'})")
+    click.echo(f"recipients ({len(rcpts)}):")
+    for r in rcpts:
+        click.echo(f"  {r[:68]}{'…' if len(r) > 68 else ''}")
 
 
 @main.command()

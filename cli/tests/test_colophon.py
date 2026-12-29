@@ -796,3 +796,32 @@ def test_multi_recipient_age_sealing_and_keygen(harness: Harness) -> None:
         ).stdout
     )
     assert who_ssh[0]["session"] == SESSION_ID
+
+    # colo keys add / list / remove manages ~/.config/colophon/recipients cleanly.
+    xdg_cfg = harness.root / "xdg_config"
+    harness.run(
+        ["colo", "keys", "add", age_pub],
+        agent=False,
+        extra={"XDG_CONFIG_HOME": str(xdg_cfg)},
+    )
+    listed = json.loads(
+        harness.run(
+            ["colo", "keys", "list", "--json"],
+            agent=False,
+            extra={"XDG_CONFIG_HOME": str(xdg_cfg)},
+        ).stdout
+    )
+    assert age_pub in listed["active_recipients"]
+    harness.run(
+        ["colo", "keys", "remove", age_pub[:16]],
+        agent=False,
+        extra={"XDG_CONFIG_HOME": str(xdg_cfg)},
+    )
+    listed2 = json.loads(
+        harness.run(
+            ["colo", "keys", "list", "--json"],
+            agent=False,
+            extra={"XDG_CONFIG_HOME": str(xdg_cfg)},
+        ).stdout
+    )
+    assert age_pub not in listed2["active_recipients"]

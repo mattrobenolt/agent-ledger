@@ -91,6 +91,55 @@ def generate_seal_key(key_path: Path | None = None, *, force: bool = False) -> t
     return dest, pub
 
 
+def add_recipient(key_or_path: str) -> str:
+    """Validate and append an age1... or ssh-... public key to ~/.config/colophon/recipients."""
+    raw = key_or_path.strip()
+    p = Path(raw).expanduser()
+    if p.is_file():
+        raw = p.read_text(encoding="utf-8").strip().splitlines()[0].strip()
+
+    if not raw.startswith(("age1", "ssh-ed25519 ", "ssh-rsa ", "ecdsa-sha2-")):
+        raise ValueError("Expected an `age1...` or SSH public key (or path to a .pub file)")
+
+    if _PYRAGE is not None:
+        _parse_recipient(raw)
+
+    dest = default_recipients_path()
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    existing = (
+        [
+            line.strip()
+            for line in dest.read_text(encoding="utf-8", errors="ignore").splitlines()
+            if line.strip() and not line.strip().startswith("#")
+        ]
+        if dest.is_file()
+        else []
+    )
+    if raw not in existing:
+        with dest.open("a", encoding="utf-8") as fh:
+            fh.write(raw + "\n")
+    return raw
+
+
+def remove_recipient(pattern: str) -> int:
+    """Remove recipients matching `pattern` (exact or substring) from recipients file."""
+    dest = default_recipients_path()
+    if not dest.is_file():
+        return 0
+    lines = dest.read_text(encoding="utf-8", errors="ignore").splitlines()
+    kept: list[str] = []
+    removed = 0
+    for line in lines:
+        stripped = line.strip()
+        if stripped and not stripped.startswith("#") and pattern in stripped:
+            removed += 1
+        else:
+            kept.append(line)
+    if removed:
+        dest.write_text("\n".join(kept) + ("\n" if kept else ""), encoding="utf-8")
+    return removed
+
+
 def resolve_recipients(signing_pubkey: str | None = None) -> list[str]:
     """Collect deduplicated age/SSH recipients from seal.key, recipients file, env, and SSH key."""
     out: list[str] = []
