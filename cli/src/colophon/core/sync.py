@@ -47,27 +47,33 @@ def _http_json(
         raise RuntimeError(f"HTTP {exc.code} from {url}: {detail}") from exc
 
 
-def sync_pending(db: LedgerDB, *, remote_url: str, limit: int = 100) -> dict[str, int]:
-    """Flush already-signed DSSE envelopes from the local outbox to the remote ledger."""
+def sync_pending(
+    db: LedgerDB, *, remote_url: str, limit: int = 100, chunk_size: int = 20
+) -> dict[str, int]:
+    """Flush already-signed DSSE envelopes from the local outbox in small chunks."""
     pending = db.pending_sync(limit=limit)
     if not pending:
         return {"synced": 0, "failed": 0}
 
-    resp = _http_json(
-        "POST",
-        f"{remote_url.rstrip('/')}/api/v1/log/entries",
-        {"entries": [row["envelope"] for row in pending]},
-    )
-    accepted = set(resp.get("accepted", []))
     synced = 0
     failed = 0
-    for row in pending:
-        eid = row["id"]
-        if eid in accepted or resp.get("ok"):
-            db.mark_synced(eid)
-            synced += 1
-        else:
-            failed += 1
+    url = f"{remote_url.rstrip('/')}/api/v1/log/entries"
+    for offset in range(0, len(pending), max(1, chunk_size)):
+        batch = pending[offset : offset + max(1, chunk_size)]
+        resp = _http_json(
+            "POST",
+            url,
+            {"entries": [row["envelope"] for row in batch]},
+            timeout=30.0,
+        )
+        accepted = set(resp.get("accepted", []))
+        for row in batch:
+            eid = row["id"]
+            if eid in accepted or resp.get("ok"):
+                db.mark_synced(eid)
+                synced += 1
+            else:
+                failed += 1
     return {"synced": synced, "failed": failed}
 
 

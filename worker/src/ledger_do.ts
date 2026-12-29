@@ -75,41 +75,67 @@ export class LedgerDO {
     this.initialized = true;
   }
 
-  private async ingestOne(
-    envelope: DsseEnvelope,
-  ): Promise<{ ok: boolean; id?: string; error?: string }> {
-    const check = await validateAndVerifyDsse(envelope);
-    if (!check.ok) return { ok: false, error: check.error };
-
-    const { id, statement, hashes, signer } = check;
-    const pred = statement.predicate;
-    const envelopeJson = JSON.stringify(envelope);
+  private async ingestBatch(
+    list: DsseEnvelope[],
+  ): Promise<{ accepted: string[]; rejected: Array<{ error: string }> }> {
+    const accepted: string[] = [];
+    const rejected: Array<{ error: string }> = [];
+    const checks = await Promise.all(list.map((env) => validateAndVerifyDsse(env)));
+    const r2Puts: Array<Promise<unknown>> = [];
     const ingestedAt = new Date().toISOString();
 
-    if (this.env.ARCHIVE) {
-      await this.env.ARCHIVE.put(`v1/entries/${id}.json`, envelopeJson, {
-        httpMetadata: { contentType: 'application/json; charset=utf-8' },
-      });
+    for (let i = 0; i < checks.length; i += 1) {
+      const check = checks[i];
+      if (!check.ok) {
+        rejected.push({ error: check.error });
+        continue;
+      }
+      const env = list[i];
+      const { id, statement, hashes, signer } = check;
+      const existing = this.sql.exec('SELECT 1 FROM entries WHERE id = ? LIMIT 1', id).toArray();
+      if (existing.length > 0) {
+        accepted.push(id);
+        continue;
+      }
+
+      const pred = statement.predicate;
+      const envelopeJson = JSON.stringify(env);
+
+      if (this.env.ARCHIVE) {
+        r2Puts.push(
+          this.env.ARCHIVE.put(`v1/entries/${id}.json`, envelopeJson, {
+            httpMetadata: { contentType: 'application/json; charset=utf-8' },
+          }),
+        );
+      }
+
+      this.sql.exec(
+        `INSERT OR IGNORE INTO entries (
+           id, primary_hash, signer, session_id, ts, envelope_json, ingested_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        id,
+        hashes[0],
+        signer,
+        pred.session ?? '',
+        pred.ts,
+        envelopeJson,
+        ingestedAt,
+      );
+
+      for (const h of new Set(hashes)) {
+        this.sql.exec(
+          'INSERT OR IGNORE INTO key_index (lookup_hash, entry_id) VALUES (?, ?)',
+          h,
+          id,
+        );
+      }
+      accepted.push(id);
     }
 
-    this.sql.exec(
-      `INSERT OR IGNORE INTO entries (
-         id, primary_hash, signer, session_id, ts, envelope_json, ingested_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      id,
-      hashes[0],
-      signer,
-      pred.session ?? '',
-      pred.ts,
-      envelopeJson,
-      ingestedAt,
-    );
-
-    for (const h of new Set(hashes)) {
-      this.sql.exec('INSERT OR IGNORE INTO key_index (lookup_hash, entry_id) VALUES (?, ?)', h, id);
+    if (r2Puts.length > 0) {
+      await Promise.all(r2Puts);
     }
-
-    return { ok: true, id };
+    return { accepted, rejected };
   }
 
   /** Direct matches only — no server-side relation traversal. */
@@ -145,13 +171,7 @@ export class LedgerDO {
       if (list.length > 100) {
         return jsonResponse({ error: 'max 100 entries per request' }, 400);
       }
-      const accepted: string[] = [];
-      const rejected: Array<{ error: string }> = [];
-      for (const env of list) {
-        const res = await this.ingestOne(env);
-        if (res.ok && res.id) accepted.push(res.id);
-        else rejected.push({ error: res.error ?? 'unknown error' });
-      }
+      const { accepted, rejected } = await this.ingestBatch(list);
       const status = accepted.length === 0 && rejected.length > 0 ? 400 : 200;
       return jsonResponse({ ok: rejected.length === 0, accepted, rejected }, status);
     }
