@@ -2,7 +2,7 @@
 
 Public, blind-indexed, DSSE / in-toto v1 attribution ledger for AI agent sessions.
 
-See [SPEC.md](SPEC.md) for the protocol specification.
+See [SPEC.md](SPEC.md) for the protocol specification and [THREAT_MODEL.md](THREAT_MODEL.md) for privacy and security boundaries.
 
 ## Layout
 
