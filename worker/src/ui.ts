@@ -82,26 +82,26 @@ export const EXPLORER_HTML = `<!doctype html>
   </header>
 
   <section class="section">
-    <div class="section-label">Interactive Demo — Same DSSE Entry, Three Viewers</div>
+    <div class="section-label">Same record, three viewers</div>
     <div class="tabs">
-      <button class="tab active" data-lens="public">1. Public Observer (Stranger)</button>
-      <button class="tab" data-lens="colleague">2. Colleague / GitHub Extension</button>
-      <button class="tab" data-lens="owner">3. You &amp; Your Agents</button>
+      <button class="tab active" data-lens="public">Stranger</button>
+      <button class="tab" data-lens="colleague">Colleague / GitHub</button>
+      <button class="tab" data-lens="owner">You &amp; your agents</button>
     </div>
     <div class="stage" id="lens-stage"></div>
   </section>
 
   <section class="section">
-    <div class="section-label">Live Lookup Against This Worker (Hashed Client-Side in WebCrypto)</div>
+    <div class="section-label">Live lookup (hashed in your browser)</div>
     <form id="lookup">
       <input id="q" placeholder="commit SHA, https://github.com/owner/repo/pull/1, or linear:uuid:..." />
       <button class="primary" type="submit">Lookup</button>
     </form>
     <div class="examples">
-      <span class="muted">Try live entries:</span>
+      <span class="muted">Live examples:</span>
       <button class="ex-btn" data-q="https://github.com/mattrobenolt/agent-ledger/pull/1">PR #1</button>
-      <button class="ex-btn" data-q="17da8f2ad7b7c0077b3978484f237877293685d7">Squash commit 17da8f2</button>
-      <button class="ex-btn" data-q="41f37b16da9e4d37810cc45e3e12f9b8c7c12345">Unknown SHA (miss)</button>
+      <button class="ex-btn" data-q="17da8f2ad7bd9f339fdae07a81cf0598073328dd">Squash commit 17da8f2</button>
+      <button class="ex-btn" data-q="0000000000000000000000000000000000000000">Unknown SHA</button>
     </div>
     <div id="lookup-status" class="muted"></div>
     <div id="lookup-results"></div>
@@ -116,53 +116,53 @@ export const EXPLORER_HTML = `<!doctype html>
 const LENSES = {
   public: () => \`
     <div class="stage-head">
-      <div><strong>What the public Colophon server actually holds</strong></div>
-      <span class="pill pill-blue">Lookup-only · /recent → 404</span>
+      <div><strong>What the server actually stores</strong></div>
+      <span class="muted mono">DSSE + in-toto v1</span>
     </div>
     <pre class="code mono">{
   "_type": "https://in-toto.io/Statement/v1",
   "predicateType": "https://colophon.dev/provenance/v1",
   "subject": [{ "name": "primary", "digest": { "sha256": "7d3a4083bfd7c4c1...6c503ee" } }],
   "predicate": {
-    "session": "01a2bf3f-f5c0-7641-ac7d-ec921a290520",   // or age-encrypted ciphertext
+    "session": "01a2bf3f-f5c0-7641-ac7d-ec921a290520",   // or age-encrypted
     "ts": "2026-12-29T03:57:55Z"
   }
 }</pre>
-    <p class="note">Zero repo names, zero commit messages, zero usernames, zero public feed. A stranger cannot enumerate activity or guess private work.</p>
+    <p class="note">No repo names, no titles, no usernames, no public feed. Without already holding the commit or PR, there is nothing to find.</p>
   \`,
   colleague: () => \`
     <div class="stage-head">
-      <div><strong>What a colleague or GitHub browser extension sees</strong></div>
-      <span class="pill pill-green">✓ Verified against github.com/mattrobenolt.keys</span>
+      <div><strong>What a colleague or GitHub sees</strong></div>
+      <span class="pill pill-green">✓ Key verified via GitHub</span>
     </div>
     <div class="gh-mock">
       <div class="gh-title">feat: GitHub enrichment &amp; client-side relations traversal <span class="muted">#1</span></div>
       <div class="gh-meta">
         <span class="pill pill-purple">Merged</span>
-        <span>@mattrobenolt merged commit <code class="mono">17da8f2</code> into <code class="mono">main</code></span>
-        <span class="pill pill-green">✓ Agent-authored · signed by @mattrobenolt</span>
+        <span>@mattrobenolt merged <code class="mono">17da8f2</code> into <code class="mono">main</code></span>
+        <span class="pill pill-green">✓ Agent-authored</span>
       </div>
       <div class="kv mono">
-        <div class="k">lookup</div><div>sha256("github:pr:mattrobenolt/agent-ledger#1") → hit</div>
-        <div class="k">key check</div><div>signer SHA256:y5h8gnh… ∈ github.com/mattrobenolt.keys</div>
-        <div class="k">continuity</div><div>squash commit 17da8f2 → via squashed_from → PR #1</div>
+        <div class="k">lookup</div><div>sha256("github:pr:mattrobenolt/agent-ledger#1")</div>
+        <div class="k">verified</div><div>signer key ∈ github.com/mattrobenolt.keys</div>
+        <div class="k">squash</div><div>commit 17da8f2 → squashed_from → PR #1</div>
       </div>
     </div>
-    <p class="note">GitHub and coworkers never need access to your laptop or session logs. They immediately know an agent opened the PR instead of assuming you hold the context.</p>
+    <p class="note">Coworkers and triage bots immediately know an agent opened the PR instead of assuming you hold the context.</p>
   \`,
   owner: () => \`
     <div class="stage-head">
       <div><strong>What you &amp; your agents see locally</strong></div>
-      <span class="pill pill-purple">Local transcript + age unseal</span>
+      <span class="pill pill-purple">Local logs + age unseal</span>
     </div>
     <div class="kv mono">
       <div class="k">session</div><div>01a2bf3f-f5c0-7641-ac7d-ec921a290520</div>
       <div class="k">pi log</div><div>~/.pi/agent/sessions/--agent-ledger--/2026-12-29..._01a2bf3f.jsonl</div>
       <div class="k">model</div><div>google/gemini-4-neon</div>
       <div class="k">cwd</div><div>/Users/matt/code/agent-ledger</div>
-      <div class="k">workflow</div><div style="color:var(--purple)">Issue closed / PR reviewed → resume session 01a2bf3f with full context</div>
+      <div class="k">next</div><div style="color:var(--purple)">Issue closed → wake session 01a2bf3f with full context</div>
     </div>
-    <p class="note">Your local CLI resolves the opaque session GUID straight to the exact conversation log on disk — and closes the loop when an issue an agent filed gets resolved.</p>
+    <p class="note">Your CLI maps the opaque session ID straight to the local transcript, and can resume the exact session when an issue gets resolved.</p>
   \`
 };
 
