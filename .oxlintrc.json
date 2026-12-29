@@ -1,0 +1,23 @@
+{
+  "plugins": ["typescript", "unicorn", "oxc", "import", "node", "promise"],
+  "categories": {
+    "correctness": "error",
+    "suspicious": "error",
+    "pedantic": "error"
+  },
+  "rules": {
+    "max-classes-per-file": "off",
+    "max-lines": "off",
+    "max-lines-per-function": "off",
+    "no-underscore-dangle": "off",
+    "import/max-dependencies": "off",
+    "unicorn/require-post-message-target-origin": "off",
+    "unicorn/no-useless-undefined": ["error", { "checkArguments": false }],
+    "typescript/prefer-readonly-parameter-types": "off"
+  },
+  "env": {
+    "builtin": true,
+    "node": true
+  },
+  "ignorePatterns": ["**/node_modules/**", "**/build/**", "**/dist/**"]
+}

@@ -68,12 +68,12 @@ The commit record should carry your Codex session ID and show `[agent:<suffix>]`
 
 ## Environment
 
-| Variable | Purpose |
-|---|---|
-| `COLOPHON_SHIM_DIR` | Override the shim directory (default `~/.local/share/colophon/shims`). |
-| `CODEX_THREAD_ID` / `CODEX_SESSION_ID` | Session ID mapped to `COLOPHON_SESSION_ID`. |
-| `COLOPHON_REMOTE` | Remote ledger URL, or `off`/empty for local-only operation. |
-| `COLOPHON_SIGNING_KEY` | SSH signing key path (otherwise git `user.signingkey` / default key). |
-| `COLOPHON_SEAL` | Set to `0` to disable age sealing (default on). |
+| Variable                               | Purpose                                                                |
+| -------------------------------------- | ---------------------------------------------------------------------- |
+| `COLOPHON_SHIM_DIR`                    | Override the shim directory (default `~/.local/share/colophon/shims`). |
+| `CODEX_THREAD_ID` / `CODEX_SESSION_ID` | Session ID mapped to `COLOPHON_SESSION_ID`.                            |
+| `COLOPHON_REMOTE`                      | Remote ledger URL, or `off`/empty for local-only operation.            |
+| `COLOPHON_SIGNING_KEY`                 | SSH signing key path (otherwise git `user.signingkey` / default key).  |
+| `COLOPHON_SEAL`                        | Set to `0` to disable age sealing (default on).                        |
 
 See the repository [README](../../README.md), [SPEC.md](../../SPEC.md), and [THREAT_MODEL.md](../../THREAT_MODEL.md) for protocol and security details.

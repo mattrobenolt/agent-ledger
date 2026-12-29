@@ -17,10 +17,7 @@ python315Packages.buildPythonApplication {
       let
         rel = lib.removePrefix (toString ../cli + "/") (toString path);
       in
-      rel == "pyproject.toml"
-      || rel == "README.md"
-      || rel == "src"
-      || lib.hasPrefix "src/" rel;
+      rel == "pyproject.toml" || rel == "README.md" || rel == "src" || lib.hasPrefix "src/" rel;
   };
 
   build-system = [

@@ -41,6 +41,8 @@ elif [ -n "${HOME:-}" ]; then
 else
   shim_dir=""
 fi
+# Match a literal "~/" prefix from configuration rather than expanding it.
+# shellcheck disable=SC2088
 case "$shim_dir" in
   "~") shim_dir="${HOME:-}" ;;
   "~/"*) shim_dir="${HOME:-}/${shim_dir#\~/}" ;;
@@ -71,8 +73,10 @@ shell_value() {
   if [ -n "$shim_dir" ]; then
     shim_v=$(shell_value "$shim_dir")
     printf 'export COLOPHON_SHIM_DIR=%s\n' "$shim_v"
+    # Emit a literal "$PATH" reference for the sourced env file.
+    # shellcheck disable=SC2016
     printf 'export PATH=%s:"$PATH"\n' "$shim_v"
   fi
-} >> "$env_file" 2>/dev/null || true
+} >>"$env_file" 2>/dev/null || true
 
 exit 0

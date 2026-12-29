@@ -16,6 +16,8 @@ elif [ -n "${HOME:-}" ]; then
 else
   shim_dir=""
 fi
+# Match a literal "~/" prefix from configuration rather than expanding it.
+# shellcheck disable=SC2088
 case "$shim_dir" in
   "~") shim_dir="${HOME:-}" ;;
   "~/"*) shim_dir="${HOME:-}/${shim_dir#\~/}" ;;

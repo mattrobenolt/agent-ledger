@@ -2,34 +2,34 @@ import {
   isBashToolResult,
   type ExtensionAPI,
   type ExtensionContext,
-} from "@earendil-works/pi-coding-agent";
-import type { TextContent } from "@earendil-works/pi-ai";
-import { execFile } from "node:child_process";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
+} from '@earendil-works/pi-coding-agent';
+import type { TextContent } from '@earendil-works/pi-ai';
+import { execFile } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
-const GH_URL_RE = /https?:\/\/github\.com\/[^/\s]+\/[^/\s]+\/(?:pull|issues)\/\d+/g;
-const READ_CMD_RE = /\b(?:gh\s+(?:pr|issue)\s+(?:view|diff|checks)|git\s+(?:show|log))\b/;
-const GITHUB_TOOLS = new Set(["github_pr", "github_issue", "github_review"]);
+const GH_URL_RE = /https?:\/\/github\.com\/[^/\s]+\/[^/\s]+\/(?:pull|issues)\/\d+/gu;
+const READ_CMD_RE = /\b(?:gh\s+(?:pr|issue)\s+(?:view|diff|checks)|git\s+(?:show|log))\b/u;
+const GITHUB_TOOLS = new Set(['github_pr', 'github_issue', 'github_review']);
 
 function resolveShimDir(): string {
   const candidates = [
     process.env.COLOPHON_BIN_DIR,
     process.env.COLOPHON_SHIM_DIR,
     // .pi/extensions/colophon.ts in a repo -> repo/.shims (just install bin_dir=.shims)
-    path.resolve(import.meta.dirname, "../../.shims"),
+    path.resolve(import.meta.dirname, '../../.shims'),
     // ~/.pi/agent/extensions/colophon.ts -> ~/.pi/agent/bin
-    path.resolve(import.meta.dirname, "../bin"),
-    path.join(os.homedir(), ".pi/agent/bin"),
-    path.join(os.homedir(), ".local/share/colophon/shims"),
-  ].filter((dir): dir is string => typeof dir === "string" && dir.length > 0);
-  return candidates.find((dir) => fs.existsSync(path.join(dir, "colo"))) ?? candidates[0];
+    path.resolve(import.meta.dirname, '../bin'),
+    path.join(os.homedir(), '.pi/agent/bin'),
+    path.join(os.homedir(), '.local/share/colophon/shims'),
+  ].filter((dir): dir is string => typeof dir === 'string' && dir.length > 0);
+  return candidates.find((dir) => fs.existsSync(path.join(dir, 'colo'))) ?? candidates[0];
 }
 
 function prependPath(dir: string): void {
   if (!fs.existsSync(dir)) return;
-  const current = process.env.PATH ?? "";
+  const current = process.env.PATH ?? '';
   const parts = current.split(path.delimiter).filter(Boolean);
   if (parts[0] === dir) return;
   process.env.PATH = [dir, ...parts.filter((p) => p !== dir)].join(path.delimiter);
@@ -93,7 +93,7 @@ async function lookupColophon(
   env: NodeJS.ProcessEnv,
 ): Promise<ColophonRecord[]> {
   try {
-    const parsed = JSON.parse(await runColo(coloBin, ["who", target, "--json"], env, 6000));
+    const parsed = JSON.parse(await runColo(coloBin, ['who', target, '--json'], env, 6000));
     return Array.isArray(parsed) ? (parsed as ColophonRecord[]) : [];
   } catch {
     return [];
@@ -104,50 +104,50 @@ function formatAnnotation(target: string, records: ColophonRecord[]): string {
   const lines = [`\n[colophon] Provenance detected for ${target}:`];
   for (const r of records.slice(0, 3)) {
     const unsealed = r.local?.unsealed;
-    const agent = unsealed?.agent ?? "agent";
-    const model = unsealed?.model ? ` (${unsealed.model})` : "";
+    const agent = unsealed?.agent ?? 'agent';
+    const model = unsealed?.model ? ` (${unsealed.model})` : '';
     const ghAuth = r.local?.github?.author
-      ? ` · github=@${r.local.github.author}${r.local.github.author_key_verified ? " (key verified)" : ""}`
-      : "";
+      ? ` · github=@${r.local.github.author}${r.local.github.author_key_verified ? ' (key verified)' : ''}`
+      : '';
     lines.push(
-      `  - verified=${r.verified} sealed=${Boolean(r.sealed)} actor=${agent}${model} session=${r.session ?? "sealed"} ts=${r.ts}${ghAuth}`,
+      `  - verified=${r.verified} sealed=${Boolean(r.sealed)} actor=${agent}${model} session=${r.session ?? 'sealed'} ts=${r.ts}${ghAuth}`,
     );
     if (r.local?.pi_session_file) {
       lines.push(`    local transcript: ${r.local.pi_session_file}`);
     }
   }
-  return lines.join("\n");
+  return lines.join('\n');
 }
 
 // The github_* tools write through the REST API, so the git/gh PATH shims
 // never see them. Derive subject URIs from their structured results instead.
 function asRecord(value: unknown): Record<string, any> | null {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
     ? (value as Record<string, any>)
     : null;
 }
 
 function positiveNumber(value: unknown): number | null {
   const n =
-    typeof value === "number" ? value : typeof value === "string" ? Number(value.trim()) : NaN;
+    typeof value === 'number' ? value : typeof value === 'string' ? Number(value.trim()) : NaN;
   return Number.isSafeInteger(n) && n > 0 ? n : null;
 }
 
 function numberFromUrl(url: unknown): number | null {
-  if (typeof url !== "string") return null;
-  const match = url.match(/\/(?:pull|issues)\/(\d+)(?:[#/?]|$)/);
+  if (typeof url !== 'string') return null;
+  const match = url.match(/\/(?:pull|issues)\/(\d+)(?:[#/?]|$)/u);
   return match ? positiveNumber(match[1]) : null;
 }
 
 function fragmentFromUrl(url: unknown): string | null {
-  if (typeof url !== "string") return null;
-  const idx = url.indexOf("#");
-  const fragment = idx >= 0 ? url.slice(idx + 1).trim() : "";
+  if (typeof url !== 'string') return null;
+  const idx = url.indexOf('#');
+  const fragment = idx >= 0 ? url.slice(idx + 1).trim() : '';
   return fragment || null;
 }
 
 function nodeAttestations(nodeId: unknown, locator: string): Attestation[] {
-  return typeof nodeId === "string" && nodeId.trim()
+  return typeof nodeId === 'string' && nodeId.trim()
     ? [{ subject: `github:node:${nodeId.trim()}`, alias: locator }]
     : [{ subject: locator }];
 }
@@ -198,43 +198,43 @@ function githubAttestations(
 ): Attestation[] {
   const d = asRecord(details);
   if (!d) return [];
-  const repoValue = typeof d.repo === "string" ? d.repo : input.repo;
+  const repoValue = typeof d.repo === 'string' ? d.repo : input.repo;
   const repo =
-    typeof repoValue === "string" && repoValue.includes("/") ? repoValue.trim().toLowerCase() : "";
+    typeof repoValue === 'string' && repoValue.includes('/') ? repoValue.trim().toLowerCase() : '';
   if (!repo) return [];
   const action =
-    typeof d.action === "string" ? d.action : typeof input.action === "string" ? input.action : "";
+    typeof d.action === 'string' ? d.action : typeof input.action === 'string' ? input.action : '';
 
-  if (toolName === "github_pr") {
-    if (action === "create") return pullAttestations(repo, d.pull);
-    if (action === "create_stack" && Array.isArray(d.created)) {
+  if (toolName === 'github_pr') {
+    if (action === 'create') return pullAttestations(repo, d.pull);
+    if (action === 'create_stack' && Array.isArray(d.created)) {
       return d.created.flatMap((pull) => pullAttestations(repo, pull));
     }
-    if (action === "comment") {
+    if (action === 'comment') {
       const number =
         positiveNumber(input.pr_number) ?? numberFromUrl(asRecord(d.comment)?.html_url);
-      return commentAttestations(repo, number, d.comment, "issuecomment-");
+      return commentAttestations(repo, number, d.comment, 'issuecomment-');
     }
   }
 
-  if (toolName === "github_issue") {
-    if (action === "create") return issueAttestations(repo, d.issue);
-    if (action === "comment") {
+  if (toolName === 'github_issue') {
+    if (action === 'create') return issueAttestations(repo, d.issue);
+    if (action === 'comment') {
       const number =
         positiveNumber(input.issue_number) ?? numberFromUrl(asRecord(d.comment)?.html_url);
-      return commentAttestations(repo, number, d.comment, "issuecomment-");
+      return commentAttestations(repo, number, d.comment, 'issuecomment-');
     }
   }
 
-  if (toolName === "github_review") {
-    if (action === "submit") {
+  if (toolName === 'github_review') {
+    if (action === 'submit') {
       const number = positiveNumber(input.pr_number) ?? numberFromUrl(asRecord(d.review)?.html_url);
       return reviewAttestations(repo, number, d.review);
     }
-    if (action === "comment" || action === "reply") {
+    if (action === 'comment' || action === 'reply') {
       const number =
         positiveNumber(input.pr_number) ?? numberFromUrl(asRecord(d.comment)?.html_url);
-      return commentAttestations(repo, number, d.comment, "discussion_r");
+      return commentAttestations(repo, number, d.comment, 'discussion_r');
     }
   }
 
@@ -248,24 +248,27 @@ function githubReadTargets(
 ): { target: string; label: string }[] {
   const d = asRecord(details);
   if (!d) return [];
-  const action = typeof d.action === "string" ? d.action : input.action;
+  const action = typeof d.action === 'string' ? d.action : input.action;
   let artifact: Record<string, any> | null = null;
-  if (toolName === "github_pr" && (action === "view" || action === "inspect")) {
+  if (toolName === 'github_pr' && (action === 'view' || action === 'inspect')) {
     artifact = asRecord(d.pull);
-  } else if (toolName === "github_issue" && action === "view") {
+  } else if (toolName === 'github_issue' && action === 'view') {
     artifact = asRecord(d.issue);
   }
   if (!artifact) return [];
-  const nodeId = typeof artifact.node_id === "string" ? artifact.node_id.trim() : "";
-  const url = typeof artifact.html_url === "string" ? artifact.html_url : "";
+  const nodeId = typeof artifact.node_id === 'string' ? artifact.node_id.trim() : '';
+  const url = typeof artifact.html_url === 'string' ? artifact.html_url : '';
   const target = nodeId ? `github:node:${nodeId}` : url;
   if (!target) return [];
   return [{ target, label: url || target }];
 }
 
 function colophonEnv(ctx: ExtensionContext): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env, COLOPHON_AGENT: "pi" };
-  env.PI_SESSION_ID = ctx.sessionManager.getSessionId();
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    COLOPHON_AGENT: 'pi',
+    PI_SESSION_ID: ctx.sessionManager.getSessionId(),
+  };
   if (ctx.model) {
     env.PI_MODEL = ctx.model.id;
     env.PI_PROVIDER = ctx.model.provider;
@@ -281,12 +284,12 @@ async function recordAttestation(
   env: NodeJS.ProcessEnv,
   item: Attestation,
 ): Promise<void> {
-  const args = ["attest", item.subject];
-  if (item.alias) args.push("--alias", `locator=${item.alias}`);
+  const args = ['attest', item.subject];
+  if (item.alias) args.push('--alias', `locator=${item.alias}`);
   try {
     await runColo(coloBin, args, env);
   } catch (error) {
-    if (process.env.COLOPHON_DEBUG === "1") {
+    if (process.env.COLOPHON_DEBUG === '1') {
       const message = error instanceof Error ? error.message : String(error);
       console.error(`[colophon] attest failed for ${item.subject}: ${message}`);
     }
@@ -295,41 +298,41 @@ async function recordAttestation(
 
 export default function colophonExtension(pi: ExtensionAPI): void {
   const shimDir = resolveShimDir();
-  const coloBin = path.join(shimDir, "colo");
+  const coloBin = path.join(shimDir, 'colo');
 
   const configureEnv = (ctx: ExtensionContext) => {
     prependPath(shimDir);
-    process.env.COLOPHON_AGENT = "pi";
+    process.env.COLOPHON_AGENT = 'pi';
     process.env.COLOPHON_SESSION_ID = ctx.sessionManager.getSessionId();
   };
 
-  pi.on("session_start", (_event, ctx) => {
+  pi.on('session_start', (_event, ctx) => {
     configureEnv(ctx);
   });
 
-  pi.on("before_agent_start", (event, ctx) => {
+  pi.on('before_agent_start', (event, ctx) => {
     configureEnv(ctx);
     const note = [
-      "",
-      "Colophon provenance is active in this session.",
-      "- Your git commits, gh PR/issue actions, and github_pr/github_issue/github_review writes are automatically attested and age-sealed.",
-      "- When you inspect a PR, issue, or commit, [colophon] annotations show whether an agent session created it and link its local transcript (.jsonl) when available. You can also run `colo who <ref>` or `colo git log`.",
-    ].join("\n");
+      '',
+      'Colophon provenance is active in this session.',
+      '- Your git commits, gh PR/issue actions, and github_pr/github_issue/github_review writes are automatically attested and age-sealed.',
+      '- When you inspect a PR, issue, or commit, [colophon] annotations show whether an agent session created it and link its local transcript (.jsonl) when available. You can also run `colo who <ref>` or `colo git log`.',
+    ].join('\n');
     return { systemPrompt: `${event.systemPrompt}${note}` };
   });
 
-  pi.on("tool_result", async (event, ctx) => {
+  pi.on('tool_result', async (event, ctx) => {
     if (event.isError || !fs.existsSync(coloBin)) return;
     const env = colophonEnv(ctx);
 
     if (isBashToolResult(event)) {
-      const cmd = typeof event.input.command === "string" ? event.input.command : "";
+      const cmd = typeof event.input.command === 'string' ? event.input.command : '';
       if (!READ_CMD_RE.test(cmd)) return;
 
       const text = event.content
-        .filter((c): c is TextContent => c.type === "text")
+        .filter((c): c is TextContent => c.type === 'text')
         .map((c) => c.text)
-        .join("\n");
+        .join('\n');
 
       const urls = [...new Set(text.match(GH_URL_RE) ?? [])].slice(0, 2);
       if (urls.length === 0) return;
@@ -345,7 +348,7 @@ export default function colophonExtension(pi: ExtensionAPI): void {
       if (annotations.length === 0) return;
 
       return {
-        content: [...event.content, { type: "text", text: annotations.join("\n") }],
+        content: [...event.content, { type: 'text', text: annotations.join('\n') }],
       };
     }
 
@@ -367,7 +370,7 @@ export default function colophonExtension(pi: ExtensionAPI): void {
     if (annotations.length === 0) return;
 
     return {
-      content: [...event.content, { type: "text", text: annotations.join("\n") }],
+      content: [...event.content, { type: 'text', text: annotations.join('\n') }],
     };
   });
 }

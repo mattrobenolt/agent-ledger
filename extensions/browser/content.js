@@ -9,49 +9,48 @@
  */
 
 (() => {
-  "use strict";
+  'use strict';
 
-  const DEFAULT_SERVER_URL = "https://colophon.m-a8f.workers.dev";
   const LOOKUP_BATCH_MS = 20;
   const RESCAN_DEBOUNCE_MS = 250;
 
   const RESERVED_LOGINS = new Set([
-    "about",
-    "account",
-    "apps",
-    "blog",
-    "business",
-    "codespaces",
-    "collections",
-    "contact",
-    "customer-stories",
-    "dashboard",
-    "enterprise",
-    "events",
-    "explore",
-    "features",
-    "join",
-    "login",
-    "logout",
-    "marketplace",
-    "new",
-    "notifications",
-    "organizations",
-    "orgs",
-    "packages",
-    "pricing",
-    "pulls",
-    "search",
-    "security",
-    "settings",
-    "signup",
-    "site",
-    "sponsors",
-    "topics",
-    "trending",
-    "users",
-    "welcome",
-    "workspaces",
+    'about',
+    'account',
+    'apps',
+    'blog',
+    'business',
+    'codespaces',
+    'collections',
+    'contact',
+    'customer-stories',
+    'dashboard',
+    'enterprise',
+    'events',
+    'explore',
+    'features',
+    'join',
+    'login',
+    'logout',
+    'marketplace',
+    'new',
+    'notifications',
+    'organizations',
+    'orgs',
+    'packages',
+    'pricing',
+    'pulls',
+    'search',
+    'security',
+    'settings',
+    'signup',
+    'site',
+    'sponsors',
+    'topics',
+    'trending',
+    'users',
+    'welcome',
+    'workspaces',
   ]);
 
   const encoder = new TextEncoder();
@@ -60,24 +59,26 @@
   // Config / storage / runtime messaging
   // -------------------------------------------------------------------------
 
-  let config = { namespaceKey: "" };
+  let config = { namespaceKey: '' };
 
   function storageGet(defaults) {
     if (globalThis.browser?.storage?.local) {
       return globalThis.browser.storage.local.get(defaults);
     }
-    return new Promise((resolve) => chrome.storage.local.get(defaults, resolve));
+    return new Promise((resolve) => {
+      chrome.storage.local.get(defaults, resolve);
+    });
   }
 
   async function loadConfig() {
     let stored = {};
     try {
-      stored = await storageGet({ namespaceKey: "" });
+      stored = await storageGet({ namespaceKey: '' });
     } catch {
       stored = {};
     }
     return {
-      namespaceKey: typeof stored?.namespaceKey === "string" ? stored.namespaceKey : "",
+      namespaceKey: typeof stored?.namespaceKey === 'string' ? stored.namespaceKey : '',
     };
   }
 
@@ -89,7 +90,7 @@
       return new Promise((resolve, reject) => {
         chrome.runtime.sendMessage(message, (reply) => {
           const error = chrome.runtime.lastError;
-          if (error) reject(new Error(error.message || "runtime error"));
+          if (error) reject(new Error(error.message || 'runtime error'));
           else resolve(reply);
         });
       });
@@ -102,12 +103,13 @@
   // Client-side subject hashing
   // -------------------------------------------------------------------------
 
-  const hashCache = new Map(); // `${namespaceKey}\0${uri}` -> 64-hex digest
+  // `${namespaceKey}\0${uri}` -> 64-hex digest.
+  const hashCache = new Map();
   let hmacCache = { raw: null, key: null };
 
   function toHex(bytes) {
-    let out = "";
-    for (const b of bytes) out += b.toString(16).padStart(2, "0");
+    let out = '';
+    for (const b of bytes) out += b.toString(16).padStart(2, '0');
     return out;
   }
 
@@ -122,17 +124,17 @@
       let cryptoKey = hmacCache.key;
       if (!cryptoKey || hmacCache.raw !== config.namespaceKey) {
         cryptoKey = await crypto.subtle.importKey(
-          "raw",
+          'raw',
           encoder.encode(config.namespaceKey),
-          { name: "HMAC", hash: "SHA-256" },
+          { name: 'HMAC', hash: 'SHA-256' },
           false,
-          ["sign"],
+          ['sign'],
         );
         hmacCache = { raw: config.namespaceKey, key: cryptoKey };
       }
-      digest = new Uint8Array(await crypto.subtle.sign("HMAC", cryptoKey, bytes));
+      digest = new Uint8Array(await crypto.subtle.sign('HMAC', cryptoKey, bytes));
     } else {
-      digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+      digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
     }
     const hex = toHex(digest);
     hashCache.set(cacheKey, hex);
@@ -145,9 +147,12 @@
 
   let generation = 0;
   let lastPathname = location.pathname;
-  let anchorStates = new WeakMap(); // anchor element -> state
-  const lookups = new Map(); // `${hash}|${author}` -> pending lookup
-  const resultCache = new Map(); // `${hash}|${author}` -> verified entries[]
+  // Anchor element -> state.
+  let anchorStates = new WeakMap();
+  // `${hash}|${author}` -> pending lookup.
+  const lookups = new Map();
+  // `${hash}|${author}` -> verified entries[].
+  const resultCache = new Map();
   let nextItemId = 1;
   let lookupTimer = null;
   let scanTimer = null;
@@ -160,7 +165,7 @@
       lookupTimer = null;
     }
     anchorStates = new WeakMap();
-    document.querySelectorAll(".colophon-badge-group").forEach((el) => el.remove());
+    document.querySelectorAll('.colophon-badge-group').forEach((el) => el.remove());
   }
 
   // -------------------------------------------------------------------------
@@ -168,9 +173,9 @@
   // -------------------------------------------------------------------------
 
   function isLogin(value) {
-    if (typeof value !== "string") return false;
+    if (typeof value !== 'string') return false;
     return (
-      /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/.test(value) &&
+      /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/u.test(value) &&
       !RESERVED_LOGINS.has(value.toLowerCase())
     );
   }
@@ -178,13 +183,13 @@
   function loginFromLink(el) {
     if (!el) return null;
 
-    const href = el.getAttribute ? el.getAttribute("href") || "" : "";
-    let pathname = "";
-    let search = "";
+    const href = el.getAttribute ? el.getAttribute('href') || '' : '';
+    let pathname = '';
+    let search = '';
     if (href) {
       try {
-        const url = new URL(href, "https://github.com");
-        if (url.hostname === "github.com") {
+        const url = new URL(href, 'https://github.com');
+        if (url.hostname === 'github.com') {
           pathname = url.pathname;
           search = url.search;
         } else {
@@ -196,22 +201,20 @@
     }
 
     if (search) {
-      const authorParam = new URLSearchParams(search).get("author");
+      const authorParam = new URLSearchParams(search).get('author');
       if (authorParam && isLogin(authorParam)) return authorParam;
     }
 
-    const pathMatch = pathname.match(
-      /^\/([A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?)(?:\/|$)/,
-    );
+    const pathMatch = pathname.match(/^\/([A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?)(?:\/|$)/u);
     if (pathMatch && isLogin(pathMatch[1])) return pathMatch[1];
 
-    const aria = el.getAttribute ? el.getAttribute("aria-label") || "" : "";
-    const commitsMatch = aria.match(/^commits by ([A-Za-z0-9-]+)$/i);
+    const aria = el.getAttribute ? el.getAttribute('aria-label') || '' : '';
+    const commitsMatch = aria.match(/^commits by ([A-Za-z0-9-]+)$/iu);
     if (commitsMatch && isLogin(commitsMatch[1])) return commitsMatch[1];
-    const profileMatch = aria.match(/^@([A-Za-z0-9-]+)'s profile$/i);
+    const profileMatch = aria.match(/^@([A-Za-z0-9-]+)'s profile$/iu);
     if (profileMatch && isLogin(profileMatch[1])) return profileMatch[1];
 
-    const text = (el.textContent || "").trim().replace(/^@/, "");
+    const text = (el.textContent || '').trim().replace(/^@/u, '');
     if (isLogin(text)) return text;
 
     return null;
@@ -229,13 +232,13 @@
     'a[aria-label^="commits by "]',
     'a[href*="?author="]',
     `a[aria-label$="'s profile"]`,
-    "a.author",
+    'a.author',
     'a[data-hovercard-type="user"]',
     'a[data-hovercard-url*="/users/"]',
   ];
 
   function findAuthorLink(root) {
-    if (!root || typeof root.querySelectorAll !== "function") return null;
+    if (!root || typeof root.querySelectorAll !== 'function') return null;
     for (const selector of AUTHOR_LINK_SELECTORS) {
       const candidates = root.querySelectorAll(selector);
       for (const link of candidates) {
@@ -247,11 +250,7 @@
   }
 
   function findIssueAuthor() {
-    const headerScopes = [
-      '[data-testid="issue-header"]',
-      ".gh-header-meta",
-      ".gh-header",
-    ];
+    const headerScopes = ['[data-testid="issue-header"]', '.gh-header-meta', '.gh-header'];
     for (const selector of headerScopes) {
       const info = findAuthorLink(document.querySelector(selector));
       if (info) return info.login;
@@ -261,8 +260,8 @@
       'a[data-testid="issue-author-link"]',
       'a[data-testid="issue-body-header-author"]',
       'a[data-testid="pull-request-body-header-author"]',
-      ".gh-header-meta a.author",
-      "a.author.Link--primary",
+      '.gh-header-meta a.author',
+      'a.author.Link--primary',
     ];
     for (const selector of directSelectors) {
       for (const link of document.querySelectorAll(selector)) {
@@ -277,9 +276,9 @@
     }
 
     const bodyAuthorSelectors = [
-      ".pull-discussion-timeline .timeline-comment-header a.author",
-      ".js-discussion .timeline-comment-header a.author",
-      ".timeline-comment-header a.author",
+      '.pull-discussion-timeline .timeline-comment-header a.author',
+      '.js-discussion .timeline-comment-header a.author',
+      '.timeline-comment-header a.author',
       '.timeline-comment-header a[data-hovercard-type="user"]',
       '[data-testid="comment-header"] a[data-testid="avatar-link"]',
       '[data-testid="comment-header"] a.author',
@@ -322,9 +321,9 @@
   function findCommitAuthor() {
     const scopes = [
       '[data-testid="author-avatar"]',
-      ".commit-meta",
+      '.commit-meta',
       '[data-testid="commit-header"]',
-      "main",
+      'main',
     ];
     for (const selector of scopes) {
       const info = findAuthorLink(document.querySelector(selector));
@@ -332,7 +331,7 @@
     }
 
     const directSelectors = [
-      "a.commit-author",
+      'a.commit-author',
       '[data-testid="commit-author"]',
       'a[data-testid="avatar-icon-link"]',
       'a[aria-label^="commits by "]',
@@ -351,20 +350,20 @@
   function findTitleAnchor() {
     const selectors = [
       '[data-testid="issue-title"]',
-      "h1 .js-issue-title",
-      ".gh-header-title .js-issue-title",
-      ".js-issue-title",
-      ".gh-header-title",
+      'h1 .js-issue-title',
+      '.gh-header-title .js-issue-title',
+      '.js-issue-title',
+      '.gh-header-title',
       '[data-testid="commit-header"] h1',
       '[data-testid="commit-title"]',
-      ".commit-title",
-      "main h1",
-      "h1",
+      '.commit-title',
+      'main h1',
+      'h1',
     ];
     for (const selector of selectors) {
       const el = document.querySelector(selector);
       if (!el || !el.isConnected) continue;
-      return el.closest("h1") || el;
+      return el.closest('h1') || el;
     }
     return null;
   }
@@ -372,9 +371,9 @@
   function resolveCommitSha(rawSha) {
     const lower = rawSha.toLowerCase();
     if (lower.length === 40 || lower.length === 64) return lower;
-    if (!/^[0-9a-f]{7,39}$/.test(lower)) return null;
+    if (!/^[0-9a-f]{7,39}$/u.test(lower)) return null;
 
-    const candidateRe = /\b[0-9a-f]{64}\b|\b[0-9a-f]{40}\b/gi;
+    const candidateRe = /\b[0-9a-f]{64}\b|\b[0-9a-f]{40}\b/giu;
     const findIn = (text) => {
       if (!text || text.length > 5_000_000) return null;
       const matches = text.match(candidateRe);
@@ -390,15 +389,15 @@
       '.commit-sha, [data-testid="commit-sha"], [data-clipboard-text]',
     );
     for (const el of elements) {
-      const found = findIn(el.getAttribute("data-clipboard-text") || el.textContent || "");
+      const found = findIn(el.dataset.clipboardText || el.textContent || '');
       if (found) return found;
     }
     for (const link of document.querySelectorAll('a[href*="/commit/"]')) {
-      const found = findIn(link.getAttribute("href") || "");
+      const found = findIn(link.getAttribute('href') || '');
       if (found) return found;
     }
     for (const script of document.querySelectorAll('script[type="application/json"]')) {
-      const found = findIn(script.textContent || "");
+      const found = findIn(script.textContent || '');
       if (found) return found;
     }
     return null;
@@ -411,28 +410,28 @@
   function detectPage() {
     const path = location.pathname;
 
-    const ref = path.match(/^\/([^/]+)\/([^/]+)\/(pull|issues)\/(\d+)(?:\/|$)/i);
+    const ref = path.match(/^\/([^/]+)\/([^/]+)\/(pull|issues)\/(\d+)(?:\/|$)/iu);
     if (ref) {
       return {
-        kind: ref[3].toLowerCase() === "pull" ? "pr" : "issue",
+        kind: ref[3].toLowerCase() === 'pull' ? 'pr' : 'issue',
         repoKey: `${ref[1]}/${ref[2]}`.toLowerCase(),
         number: ref[4],
       };
     }
 
-    const commit = path.match(/^\/([^/]+)\/([^/]+)\/commit\/([0-9a-f]{7,64})(?:\/|$)/i);
+    const commit = path.match(/^\/([^/]+)\/([^/]+)\/commit\/([0-9a-f]{7,64})(?:\/|$)/iu);
     if (commit) {
       return {
-        kind: "commit",
+        kind: 'commit',
         repoKey: `${commit[1]}/${commit[2]}`.toLowerCase(),
         sha: commit[3].toLowerCase(),
       };
     }
 
-    const commits = path.match(/^\/([^/]+)\/([^/]+)\/commits(?:\/|$)/i);
+    const commits = path.match(/^\/([^/]+)\/([^/]+)\/commits(?:\/|$)/iu);
     if (commits) {
       return {
-        kind: "commit-list",
+        kind: 'commit-list',
         repoKey: `${commits[1]}/${commits[2]}`.toLowerCase(),
       };
     }
@@ -447,11 +446,11 @@
 
     for (const link of links) {
       // Never inject badges onto inline commit links inside markdown prose or code blocks.
-      if (link.closest(".markdown-body, .comment-body, pre, code")) continue;
+      if (link.closest('.markdown-body, .comment-body, pre, code')) continue;
 
-      const href = link.getAttribute("href") || "";
+      const href = link.getAttribute('href') || '';
       const match = href.match(
-        /^(?:https?:\/\/github\.com)?\/([^/]+)\/([^/]+)\/commit\/([0-9a-f]{40}|[0-9a-f]{64})(?:[/?#]|$)/i,
+        /^(?:https?:\/\/github\.com)?\/([^/]+)\/([^/]+)\/commit\/([0-9a-f]{40}|[0-9a-f]{64})(?:[/?#]|$)/iu,
       );
       if (!match) continue;
 
@@ -466,7 +465,7 @@
         key: `git:commit:${match[3].toLowerCase()}`,
         author: authorInfo ? authorInfo.login : null,
         anchorEl: link,
-        placement: "after",
+        placement: 'after',
       });
     }
     return targets;
@@ -475,21 +474,21 @@
   function collectTargets(page) {
     const targets = [];
 
-    if (page.kind === "pr" || page.kind === "issue") {
+    if (page.kind === 'pr' || page.kind === 'issue') {
       const titleAnchor = findTitleAnchor();
       if (titleAnchor) {
         targets.push({
           key: `github:${page.kind}:${page.repoKey}#${page.number}`,
           author: findIssueAuthor(),
           anchorEl: titleAnchor,
-          placement: "append",
+          placement: 'append',
         });
       }
 
       for (const comment of document.querySelectorAll('[id^="issuecomment-"]')) {
-        if (!/^(DIV|ARTICLE|LI|SECTION)$/.test(comment.tagName)) continue;
+        if (!/^(DIV|ARTICLE|LI|SECTION)$/u.test(comment.tagName)) continue;
         const fragment = comment.id;
-        if (!/^issuecomment-[A-Za-z0-9_-]+$/.test(fragment)) continue;
+        if (!/^issuecomment-[A-Za-z0-9_-]+$/u.test(fragment)) continue;
 
         const isHeader = comment.matches(
           '[data-testid="comment-header"], .timeline-comment-header, .comment-header',
@@ -502,10 +501,10 @@
         const authorInfo = findAuthorLink(header || comment);
 
         let anchorEl = header || comment;
-        let placement = "append";
+        let placement = 'append';
         if (authorInfo && authorInfo.link && authorInfo.link.isConnected) {
           anchorEl = authorInfo.link;
-          placement = "after";
+          placement = 'after';
         }
 
         targets.push({
@@ -515,7 +514,7 @@
           placement,
         });
       }
-    } else if (page.kind === "commit") {
+    } else if (page.kind === 'commit') {
       const fullSha = resolveCommitSha(page.sha);
       if (fullSha) {
         const titleAnchor = findTitleAnchor();
@@ -529,13 +528,13 @@
             key: `git:commit:${fullSha}`,
             author: findCommitAuthor(),
             anchorEl,
-            placement: "append",
+            placement: 'append',
           });
         }
       }
     }
 
-    if (page.kind !== "commit") {
+    if (page.kind !== 'commit') {
       targets.push(...collectCommitRowTargets());
     }
 
@@ -573,7 +572,7 @@
     const state = {
       key: target.key,
       author: target.author || null,
-      status: "pending",
+      status: 'pending',
       hash: null,
       badgeEl: null,
       generation,
@@ -584,14 +583,14 @@
     try {
       hash = await hashSubject(target.key);
     } catch {
-      state.status = "failed";
+      state.status = 'failed';
       return;
     }
     if (state.generation !== generation || anchorStates.get(anchor) !== state) return;
     state.hash = hash;
 
     const author = target.author || null;
-    const cacheKey = `${hash}|${author || ""}`;
+    const cacheKey = `${hash}|${author || ''}`;
 
     if (resultCache.has(cacheKey)) {
       renderTarget(target, state, resultCache.get(cacheKey));
@@ -615,7 +614,7 @@
     lookup.targets.push({ target, state });
   }
 
-  function flushLookups() {
+  async function flushLookups() {
     const sent = [];
     for (const lookup of lookups.values()) {
       if (!lookup.sent) {
@@ -632,150 +631,135 @@
     }));
     const requestGeneration = generation;
 
-    sendRuntimeMessage({ type: "colophon:lookup", items })
-      .then((response) => {
-        const ok =
-          response &&
-          response.ok === true &&
-          response.results &&
-          typeof response.results === "object";
+    try {
+      const response = await sendRuntimeMessage({ type: 'colophon:lookup', items });
+      const ok =
+        response &&
+        response.ok === true &&
+        response.results &&
+        typeof response.results === 'object';
 
-        for (const lookup of sent) {
-          if (lookup.generation !== generation || requestGeneration !== generation) continue;
-          if (lookups.get(lookup.cacheKey) !== lookup) continue;
+      for (const lookup of sent) {
+        if (lookup.generation !== generation || requestGeneration !== generation) continue;
+        if (lookups.get(lookup.cacheKey) !== lookup) continue;
 
-          if (ok) {
-            const entries = response.results[lookup.itemId];
-            const list = Array.isArray(entries) ? entries : [];
-            resultCache.set(lookup.cacheKey, list);
-            for (const { target, state } of lookup.targets) {
-              renderTarget(target, state, list);
-            }
-          } else {
-            for (const { state } of lookup.targets) state.status = "failed";
+        if (ok) {
+          const entries = response.results[lookup.itemId];
+          const list = Array.isArray(entries) ? entries : [];
+          resultCache.set(lookup.cacheKey, list);
+          for (const { target, state } of lookup.targets) {
+            renderTarget(target, state, list);
           }
-          lookups.delete(lookup.cacheKey);
+        } else {
+          for (const { state } of lookup.targets) state.status = 'failed';
         }
-      })
-      .catch(() => {
-        for (const lookup of sent) {
-          if (lookup.generation !== generation) continue;
-          if (lookups.get(lookup.cacheKey) !== lookup) continue;
-          for (const { state } of lookup.targets) state.status = "failed";
-          lookups.delete(lookup.cacheKey);
-        }
-      });
-  }
-
-  function keyStatusText(entry, author) {
-    const login = author || entry.author || "author";
-    switch (entry.keyStatus) {
-      case "verified":
-        return `matches @${login}.keys`;
-      case "mismatch":
-        return `not found in @${login}.keys`;
-      case "check-failed":
-        return `could not fetch @${login}.keys`;
-      case "non-ssh":
-        return "non-SSH key (not bindable to .keys)";
-      case "no-author":
-      default:
-        return "GitHub author not found on page";
+        lookups.delete(lookup.cacheKey);
+      }
+    } catch {
+      for (const lookup of sent) {
+        if (lookup.generation !== generation) continue;
+        if (lookups.get(lookup.cacheKey) !== lookup) continue;
+        for (const { state } of lookup.targets) state.status = 'failed';
+        lookups.delete(lookup.cacheKey);
+      }
     }
   }
 
-  function appendTooltipRow(tooltip, label, value) {
-    const row = document.createElement("span");
-    row.className = "colophon-tooltip__row";
-    const key = document.createElement("span");
-    key.className = "colophon-tooltip__label";
-    key.textContent = label;
-    const val = document.createElement("span");
-    val.className = "colophon-tooltip__value";
-    val.textContent = value;
-    row.append(key, val);
-    tooltip.appendChild(row);
+  function keyStatusText(entry, author) {
+    const login = author || entry.author || 'author';
+    switch (entry.keyStatus) {
+      case 'verified':
+        return `matches @${login}.keys`;
+      case 'mismatch':
+        return `not found in @${login}.keys`;
+      case 'check-failed':
+        return `could not fetch @${login}.keys`;
+      case 'non-ssh':
+        return 'non-SSH key (not bindable to .keys)';
+      default:
+        return 'GitHub author not found on page';
+    }
   }
 
   let floatingTooltip = null;
 
   function ensureFloatingTooltip() {
     if (floatingTooltip && floatingTooltip.isConnected) return floatingTooltip;
-    floatingTooltip = document.createElement("div");
-    floatingTooltip.id = "colophon-floating-tooltip";
-    floatingTooltip.className = "colophon-tooltip";
-    floatingTooltip.setAttribute("role", "tooltip");
-    document.body.appendChild(floatingTooltip);
+    floatingTooltip = document.createElement('div');
+    floatingTooltip.id = 'colophon-floating-tooltip';
+    floatingTooltip.className = 'colophon-tooltip';
+    floatingTooltip.setAttribute('role', 'tooltip');
+    document.body.append(floatingTooltip);
     return floatingTooltip;
   }
 
   function shortTimestamp(ts) {
-    if (!ts || typeof ts !== "string") return "";
-    return ts.replace("T", " ").replace(/:\d\dZ$/, " UTC");
+    if (!ts || typeof ts !== 'string') return '';
+    return ts.replace('T', ' ').replace(/:\d\dZ$/u, ' UTC');
   }
 
   function shortSigner(signer) {
-    if (!signer || typeof signer !== "string") return "";
-    const clean = signer.replace(/^SHA256:/, "");
+    if (!signer || typeof signer !== 'string') return '';
+    const clean = signer.replace(/^SHA256:/u, '');
     return clean.length > 12 ? `${clean.slice(0, 7)}…${clean.slice(-4)}` : clean;
   }
 
   function showTooltip(badge, entry, author) {
     const tip = ensureFloatingTooltip();
-    tip.textContent = "";
+    tip.textContent = '';
 
     const verified = entry.keyMatch === true;
-    const head = document.createElement("div");
+    const head = document.createElement('div');
     head.className = verified
-      ? "colophon-tooltip__head colophon-tooltip__head--verified"
-      : "colophon-tooltip__head colophon-tooltip__head--unverified";
+      ? 'colophon-tooltip__head colophon-tooltip__head--verified'
+      : 'colophon-tooltip__head colophon-tooltip__head--unverified';
     if (verified && author) {
       head.textContent = `✓ Verified agent · @${author}`;
     } else if (verified) {
-      head.textContent = "✓ Verified agent";
+      head.textContent = '✓ Verified agent';
     } else {
       head.textContent = `Agent-authored (${keyStatusText(entry, author)})`;
     }
-    tip.appendChild(head);
+    tip.append(head);
 
-    const ext = entry.ext && typeof entry.ext === "object" ? entry.ext : null;
+    const ext = entry.ext && typeof entry.ext === 'object' ? entry.ext : null;
     if (ext && Object.keys(ext).length > 0) {
-      const meta = document.createElement("div");
-      meta.className = "colophon-tooltip__meta";
+      const meta = document.createElement('div');
+      meta.className = 'colophon-tooltip__meta';
       const ordered = [];
-      if (ext.agent) ordered.push(["Tool", String(ext.agent)]);
-      if (ext.model) ordered.push(["Model", String(ext.model)]);
-      if (ext.name) ordered.push(["Agent", String(ext.name)]);
+      if (ext.agent) ordered.push(['Tool', String(ext.agent)]);
+      if (ext.model) ordered.push(['Model', String(ext.model)]);
+      if (ext.name) ordered.push(['Agent', String(ext.name)]);
       for (const [k, v] of Object.entries(ext)) {
-        if (k === "agent" || k === "model" || k === "name") continue;
+        if (k === 'agent' || k === 'model' || k === 'name') continue;
         ordered.push([k, String(v)]);
       }
       for (const [k, v] of ordered) {
-        const row = document.createElement("div");
-        row.className = "colophon-tooltip__kv";
-        const keyEl = document.createElement("span");
-        keyEl.className = "colophon-tooltip__k";
+        const row = document.createElement('div');
+        row.className = 'colophon-tooltip__kv';
+        const keyEl = document.createElement('span');
+        keyEl.className = 'colophon-tooltip__k';
         keyEl.textContent = k;
-        const valEl = document.createElement("span");
-        valEl.className = "colophon-tooltip__v";
+        const valEl = document.createElement('span');
+        valEl.className = 'colophon-tooltip__v';
         valEl.textContent = v;
         row.append(keyEl, valEl);
-        meta.appendChild(row);
+        meta.append(row);
       }
-      tip.appendChild(meta);
+      tip.append(meta);
     }
 
-    const foot = document.createElement("div");
-    foot.className = "colophon-tooltip__foot";
+    const foot = document.createElement('div');
+    foot.className = 'colophon-tooltip__foot';
     const parts = [
       shortTimestamp(entry.ts || entry.ingestedAt),
-      entry.id ? `entry ${entry.id.slice(0, 8)}` : "",
-      entry.signer ? `key ${shortSigner(entry.signer)}` : "",
+      entry.id ? `entry ${entry.id.slice(0, 8)}` : '',
+      entry.signer ? `key ${shortSigner(entry.signer)}` : '',
     ].filter(Boolean);
-    foot.textContent = parts.join(" · ");
-    tip.appendChild(foot);
+    foot.textContent = parts.join(' · ');
+    tip.append(foot);
 
-    tip.classList.add("colophon-tooltip--visible");
+    tip.classList.add('colophon-tooltip--visible');
     const rect = badge.getBoundingClientRect();
     const tipRect = tip.getBoundingClientRect();
     let left = rect.left + rect.width / 2 - tipRect.width / 2;
@@ -790,41 +774,41 @@
 
   function hideTooltip() {
     if (floatingTooltip) {
-      floatingTooltip.classList.remove("colophon-tooltip--visible");
+      floatingTooltip.classList.remove('colophon-tooltip--visible');
     }
   }
 
   function badgeLabelText(entry, verified) {
-    const ext = entry.ext && typeof entry.ext === "object" ? entry.ext : null;
-    const prefix = verified ? "✓ " : "";
+    const ext = entry.ext && typeof entry.ext === 'object' ? entry.ext : null;
+    const prefix = verified ? '✓ ' : '';
     if (ext && (ext.agent || ext.model)) {
       const parts = [ext.agent, ext.model].filter(Boolean).map(String);
-      return `${prefix}${parts.join(" · ")}`;
+      return `${prefix}${parts.join(' · ')}`;
     }
     return `${prefix}Agent-authored`;
   }
 
   function createBadge(entry, author) {
     const verified = entry.keyMatch === true;
-    const badge = document.createElement("span");
+    const badge = document.createElement('span');
     badge.className = verified
-      ? "colophon-badge colophon-badge--verified"
-      : "colophon-badge colophon-badge--unverified";
+      ? 'colophon-badge colophon-badge--verified'
+      : 'colophon-badge colophon-badge--unverified';
     badge.tabIndex = 0;
-    badge.setAttribute("role", "note");
+    badge.setAttribute('role', 'note');
 
-    const label = document.createElement("span");
-    label.className = "colophon-badge__label";
+    const label = document.createElement('span');
+    label.className = 'colophon-badge__label';
     const labelText = badgeLabelText(entry, verified);
     label.textContent = labelText;
-    badge.appendChild(label);
+    badge.append(label);
 
-    badge.addEventListener("mouseenter", () => showTooltip(badge, entry, author));
-    badge.addEventListener("mouseleave", hideTooltip);
-    badge.addEventListener("focus", () => showTooltip(badge, entry, author));
-    badge.addEventListener("blur", hideTooltip);
+    badge.addEventListener('mouseenter', () => showTooltip(badge, entry, author));
+    badge.addEventListener('mouseleave', hideTooltip);
+    badge.addEventListener('focus', () => showTooltip(badge, entry, author));
+    badge.addEventListener('blur', hideTooltip);
 
-    badge.setAttribute("aria-label", labelText);
+    badge.setAttribute('aria-label', labelText);
     return badge;
   }
 
@@ -835,23 +819,23 @@
 
     if (state.badgeEl && state.badgeEl.isConnected) state.badgeEl.remove();
     state.badgeEl = null;
-    state.status = "done";
+    state.status = 'done';
 
     if (!Array.isArray(entries) || entries.length === 0) return;
 
-    const group = document.createElement("span");
-    group.className = "colophon-badge-group";
+    const group = document.createElement('span');
+    group.className = 'colophon-badge-group';
     group.dataset.colophonKey = target.key;
     for (const entry of entries) {
-      if (!entry || typeof entry !== "object") continue;
-      group.appendChild(createBadge(entry, target.author || null));
+      if (!entry || typeof entry !== 'object') continue;
+      group.append(createBadge(entry, target.author || null));
     }
     if (!group.childElementCount) return;
 
-    if (target.placement === "after") {
-      target.anchorEl.insertAdjacentElement("afterend", group);
+    if (target.placement === 'after') {
+      target.anchorEl.insertAdjacentElement('afterend', group);
     } else {
-      target.anchorEl.appendChild(group);
+      target.anchorEl.append(group);
     }
     state.badgeEl = group;
   }
@@ -891,23 +875,21 @@
   }
 
   function isRelevantMutation(mutation) {
-    if (mutation.type !== "childList") return false;
+    if (mutation.type !== 'childList') return false;
     const targetEl =
       mutation.target.nodeType === 1 ? mutation.target : mutation.target.parentElement;
-    if (targetEl && targetEl.closest && targetEl.closest(".colophon-badge-group")) {
+    if (targetEl && targetEl.closest && targetEl.closest('.colophon-badge-group')) {
       return false;
     }
     for (const list of [mutation.addedNodes, mutation.removedNodes]) {
       if (list.length === 0) continue;
       let allOurs = true;
       for (const node of list) {
-        if (
-          !(
-            node.nodeType === 1 &&
-            node.classList &&
-            node.classList.contains("colophon-badge-group")
-          )
-        ) {
+        if (!(
+          node.nodeType === 1 &&
+          node.classList &&
+          node.classList.contains('colophon-badge-group')
+        )) {
           allOurs = false;
           break;
         }
@@ -917,22 +899,21 @@
     return false;
   }
 
+  async function onStorageChanged(changes, areaName) {
+    if (areaName && areaName !== 'local') return;
+    if (!('namespaceKey' in changes) && !('serverUrl' in changes)) return;
+    config = await loadConfig();
+    hashCache.clear();
+    resultCache.clear();
+    resetPage();
+    scanPage();
+  }
+
   function addStorageChangeListener() {
-    const listener = (changes, areaName) => {
-      if (areaName && areaName !== "local") return;
-      if (!("namespaceKey" in changes) && !("serverUrl" in changes)) return;
-      loadConfig().then((next) => {
-        config = next;
-        hashCache.clear();
-        resultCache.clear();
-        resetPage();
-        scanPage();
-      });
-    };
     if (globalThis.browser?.storage?.onChanged) {
-      globalThis.browser.storage.onChanged.addListener(listener);
+      globalThis.browser.storage.onChanged.addListener(onStorageChanged);
     } else if (globalThis.chrome?.storage?.onChanged) {
-      chrome.storage.onChanged.addListener(listener);
+      chrome.storage.onChanged.addListener(onStorageChanged);
     }
   }
 
@@ -950,17 +931,17 @@
     });
     observer.observe(document.documentElement, { childList: true, subtree: true });
 
-    document.addEventListener("turbo:load", onNavigation);
-    document.addEventListener("turbo:render", onNavigation);
-    document.addEventListener("pjax:end", onNavigation);
-    window.addEventListener("popstate", onNavigation);
+    document.addEventListener('turbo:load', onNavigation);
+    document.addEventListener('turbo:render', onNavigation);
+    document.addEventListener('pjax:end', onNavigation);
+    window.addEventListener('popstate', onNavigation);
     addStorageChangeListener();
 
     scanPage();
   }
 
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", () => init().catch(() => {}), { once: true });
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => init().catch(() => {}), { once: true });
   } else {
     init().catch(() => {});
   }

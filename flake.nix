@@ -51,15 +51,23 @@
 
           devShells.default = pkgs.mkShell {
             packages = with pkgs; [
+              actionlint
+              fd
               just
               nodejs
               openssh
+              oxfmt
+              oxlint
+              pinact
               python315
               ruff
+              shellcheck
+              shfmt
               sqlite
               ty
               uv
               wrangler
+              zizmor
             ];
 
             env = {

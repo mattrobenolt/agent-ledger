@@ -4,39 +4,48 @@
  * signatures against GitHub keys, writes a Job Summary, and optionally labels.
  */
 
-import fs from "node:fs";
-import { verifyDsseEnvelope } from "./sshsig.mjs";
+import fs from 'node:fs';
+import { verifyDsseEnvelope } from './sshsig.mjs';
 
-const SERVER_URL = (process.env.COLOPHON_SERVER_URL || "https://colophon.m-a8f.workers.dev").replace(
-  /\/+$/,
-  "",
-);
-const NAMESPACE_KEY = process.env.COLOPHON_NAMESPACE_KEY || "";
-const LABEL = (process.env.COLOPHON_LABEL || "").trim();
-const GH_TOKEN = process.env.GITHUB_TOKEN || "";
-const EVENT_PATH = process.env.GITHUB_EVENT_PATH || "";
-const SUMMARY_PATH = process.env.GITHUB_STEP_SUMMARY || "";
-const OUTPUT_PATH = process.env.GITHUB_OUTPUT || "";
+const SERVER_URL = (
+  process.env.COLOPHON_SERVER_URL || 'https://colophon.m-a8f.workers.dev'
+).replace(/\/+$/u, '');
+const NAMESPACE_KEY = process.env.COLOPHON_NAMESPACE_KEY || '';
+const LABEL = (process.env.COLOPHON_LABEL || '').trim();
+const GH_TOKEN = process.env.GITHUB_TOKEN || '';
+const EVENT_PATH = process.env.GITHUB_EVENT_PATH || '';
+const SUMMARY_PATH = process.env.GITHUB_STEP_SUMMARY || '';
+const OUTPUT_PATH = process.env.GITHUB_OUTPUT || '';
 
 async function digestUri(uri) {
   const bytes = new TextEncoder().encode(uri);
   let buf;
   if (NAMESPACE_KEY) {
     const key = await crypto.subtle.importKey(
-      "raw",
+      'raw',
       new TextEncoder().encode(NAMESPACE_KEY),
-      { name: "HMAC", hash: "SHA-256" },
+      { name: 'HMAC', hash: 'SHA-256' },
       false,
-      ["sign"],
+      ['sign'],
     );
-    buf = await crypto.subtle.sign("HMAC", key, bytes);
+    buf = await crypto.subtle.sign('HMAC', key, bytes);
   } else {
-    buf = await crypto.subtle.digest("SHA-256", bytes);
+    buf = await crypto.subtle.digest('SHA-256', bytes);
   }
-  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
 const keyCache = new Map();
+
+function normalizeKeyLine(line) {
+  const parts = line.trim().split(/\s+/u);
+  return parts.length >= 2 ? `${parts[0]} ${parts[1]}` : null;
+}
+
+function addKeyLine(keys, line) {
+  const normalized = normalizeKeyLine(line);
+  if (normalized) keys.add(normalized);
+}
 
 async function fetchGithubKeys(login) {
   if (!login) return new Set();
@@ -44,19 +53,14 @@ async function fetchGithubKeys(login) {
   if (keyCache.has(k)) return keyCache.get(k);
 
   const keys = new Set();
-  const norm = (line) => {
-    const parts = line.trim().split(/\s+/);
-    return parts.length >= 2 ? `${parts[0]} ${parts[1]}` : null;
-  };
 
   try {
     const res = await fetch(`https://github.com/${encodeURIComponent(login)}.keys`, {
-      headers: { "User-Agent": "colophon-action/0.1" },
+      headers: { 'User-Agent': 'colophon-action/0.1' },
     });
     if (res.ok) {
-      for (const line of (await res.text()).split(/\r?\n/)) {
-        const n = norm(line);
-        if (n) keys.add(n);
+      for (const line of (await res.text()).split(/\r?\n/u)) {
+        addKeyLine(keys, line);
       }
     }
   } catch {
@@ -65,8 +69,8 @@ async function fetchGithubKeys(login) {
 
   try {
     const headers = {
-      "User-Agent": "colophon-action/0.1",
-      Accept: "application/vnd.github+json",
+      'User-Agent': 'colophon-action/0.1',
+      Accept: 'application/vnd.github+json',
     };
     if (GH_TOKEN) headers.Authorization = `Bearer ${GH_TOKEN}`;
     const res = await fetch(
@@ -75,13 +79,9 @@ async function fetchGithubKeys(login) {
     );
     if (res.ok) {
       const items = await res.json();
-      if (Array.isArray(items)) {
-        for (const item of items) {
-          if (item?.key) {
-            const n = norm(item.key);
-            if (n) keys.add(n);
-          }
-        }
+      const signingKeys = Array.isArray(items) ? items : [];
+      for (const item of signingKeys) {
+        if (item?.key) addKeyLine(keys, item.key);
       }
     }
   } catch {
@@ -94,10 +94,10 @@ async function fetchGithubKeys(login) {
 
 async function ghApi(path, init = {}) {
   const headers = {
-    "User-Agent": "colophon-action/0.1",
-    Accept: "application/vnd.github+json",
+    'User-Agent': 'colophon-action/0.1',
+    Accept: 'application/vnd.github+json',
     ...(GH_TOKEN ? { Authorization: `Bearer ${GH_TOKEN}` } : {}),
-    ...(init.headers || {}),
+    ...init.headers,
   };
   const res = await fetch(`https://api.github.com${path}`, { ...init, headers });
   if (!res.ok) {
@@ -113,12 +113,11 @@ async function verifyEntries(entries, authorLogin) {
     if (!env) continue;
     const res = await verifyDsseEnvelope(env);
     if (!res.ok) continue;
-    const pubkey = env.signatures?.[0]?.keyid || "";
-    const parts = pubkey.trim().split(/\s+/);
-    const normKey = parts.length >= 2 ? `${parts[0]} ${parts[1]}` : "";
+    const pubkey = env.signatures?.[0]?.keyid || '';
+    const normKey = normalizeKeyLine(pubkey) || '';
     const keyMatch = Boolean(normKey && authorKeys.has(normKey));
     const pred = res.statement.predicate || {};
-    const ext = pred.ext && typeof pred.ext === "object" ? pred.ext : {};
+    const ext = pred.ext && typeof pred.ext === 'object' ? pred.ext : {};
     return {
       verified: keyMatch,
       sigValid: true,
@@ -134,38 +133,38 @@ async function verifyEntries(entries, authorLogin) {
 }
 
 function formatActor(v) {
-  if (!v) return "—";
+  if (!v) return '—';
   const parts = [v.agent, v.model].filter(Boolean);
-  return parts.length ? `\`${parts.join(" · ")}\`` : v.sealed ? "*(sealed)*" : "*(attested)*";
+  return parts.length > 0 ? `\`${parts.join(' · ')}\`` : v.sealed ? '*(sealed)*' : '*(attested)*';
 }
 
 function writeOutput(name, value) {
   if (!OUTPUT_PATH) return;
-  fs.appendFileSync(OUTPUT_PATH, `${name}=${value}\n`, "utf8");
+  fs.appendFileSync(OUTPUT_PATH, `${name}=${value}\n`, 'utf8');
 }
 
 async function main() {
   if (!EVENT_PATH || !fs.existsSync(EVENT_PATH)) {
-    throw new Error("GITHUB_EVENT_PATH is not set or missing");
+    throw new Error('GITHUB_EVENT_PATH is not set or missing');
   }
-  const event = JSON.parse(fs.readFileSync(EVENT_PATH, "utf8"));
-  const repoFull = (event.repository?.full_name || "").toLowerCase();
+  const event = JSON.parse(fs.readFileSync(EVENT_PATH, 'utf8'));
+  const repoFull = (event.repository?.full_name || '').toLowerCase();
   const pr = event.pull_request || null;
   const issue = pr ? null : event.issue || null;
   const subjectObj = pr || issue;
 
   if (!repoFull || !subjectObj) {
-    console.log("Colophon action: no pull_request or issue in event payload, skipping.");
-    writeOutput("attested", "false");
-    writeOutput("verified_commits", "0");
-    writeOutput("total_commits", "0");
+    console.log('Colophon action: no pull_request or issue in event payload, skipping.');
+    writeOutput('attested', 'false');
+    writeOutput('verified_commits', '0');
+    writeOutput('total_commits', '0');
     return;
   }
 
-  const kind = pr ? "pr" : "issue";
+  const kind = pr ? 'pr' : 'issue';
   const number = subjectObj.number;
-  const nodeId = subjectObj.node_id || "";
-  const author = subjectObj.user?.login || "";
+  const nodeId = subjectObj.node_id || '';
+  const author = subjectObj.user?.login || '';
 
   const targets = [];
   const mainHashes = [await digestUri(`github:${kind}:${repoFull}#${number}`)];
@@ -187,7 +186,7 @@ async function main() {
       const sha = c.sha;
       const cAuthor = c.author?.login || author;
       targets.push({
-        label: `\`${sha.slice(0, 8)}\` ${(c.commit?.message || "").split("\n")[0].slice(0, 60)}`,
+        label: `\`${sha.slice(0, 8)}\` ${(c.commit?.message || '').split('\n')[0].slice(0, 60)}`,
         author: cAuthor,
         hashes: [await digestUri(`git:commit:${sha.toLowerCase()}`)],
         isCommit: true,
@@ -197,8 +196,8 @@ async function main() {
 
   const allHashes = [...new Set(targets.flatMap((t) => t.hashes))].slice(0, 100);
   const resp = await fetch(`${SERVER_URL}/api/v1/index/retrieve`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "User-Agent": "colophon-action/0.1" },
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'User-Agent': 'colophon-action/0.1' },
     body: JSON.stringify({ hashes: allHashes }),
   });
   if (!resp.ok) {
@@ -220,35 +219,37 @@ async function main() {
     const status = v
       ? v.verified
         ? `✓ Verified (@${t.author})`
-        : "⚠ Signed (key mismatch)"
-      : "— Unattested";
-    rows.push(`| ${t.label} | ${status} | ${formatActor(v)} | ${v ? `\`${v.id.slice(0, 10)}\`` : "—"} |`);
+        : '⚠ Signed (key mismatch)'
+      : '— Unattested';
+    rows.push(
+      `| ${t.label} | ${status} | ${formatActor(v)} | ${v ? `\`${v.id.slice(0, 10)}\`` : '—'} |`,
+    );
   }
 
   const summary = [
-    "## Colophon Provenance",
-    "",
-    "| Artifact | Status | Tool / Model | Entry |",
-    "|---|---|---|---|",
+    '## Colophon Provenance',
+    '',
+    '| Artifact | Status | Tool / Model | Entry |',
+    '|---|---|---|---|',
     ...rows,
-    "",
+    '',
     `Verified against \`${SERVER_URL}\`.`,
-  ].join("\n");
+  ].join('\n');
 
   console.log(summary);
   if (SUMMARY_PATH) {
-    fs.appendFileSync(SUMMARY_PATH, summary + "\n", "utf8");
+    fs.appendFileSync(SUMMARY_PATH, summary + '\n', 'utf8');
   }
 
-  writeOutput("attested", anyAttested ? "true" : "false");
-  writeOutput("verified_commits", String(verifiedCommits));
-  writeOutput("total_commits", String(commits.length));
+  writeOutput('attested', anyAttested ? 'true' : 'false');
+  writeOutput('verified_commits', String(verifiedCommits));
+  writeOutput('total_commits', String(commits.length));
 
   if (anyAttested && LABEL && GH_TOKEN) {
     try {
       await ghApi(`/repos/${repoFull}/issues/${number}/labels`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ labels: [LABEL] }),
       });
       console.log(`Applied label: ${LABEL}`);
@@ -258,7 +259,9 @@ async function main() {
   }
 }
 
-main().catch((err) => {
+try {
+  await main();
+} catch (err) {
   console.error(err);
   process.exit(1);
-});
+}

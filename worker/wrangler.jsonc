@@ -4,20 +4,18 @@
   "compatibility_date": "2026-10-01",
   "compatibility_flags": ["nodejs_compat", "webcrypto_modern_algorithms"],
   "durable_objects": {
-    "bindings": [
-      { "name": "LEDGER", "class_name": "LedgerDO" }
-    ]
+    "bindings": [{ "name": "LEDGER", "class_name": "LedgerDO" }],
   },
   "migrations": [
     {
       "tag": "v1",
-      "new_sqlite_classes": ["LedgerDO"]
-    }
+      "new_sqlite_classes": ["LedgerDO"],
+    },
   ],
   "r2_buckets": [
     {
       "binding": "ARCHIVE",
-      "bucket_name": "colophon-archive"
-    }
-  ]
+      "bucket_name": "colophon-archive",
+    },
+  ],
 }

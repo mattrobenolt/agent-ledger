@@ -9,21 +9,13 @@ description = "Public, blind-indexed, DSSE / in-toto v1 attribution ledger for A
 readme = "README.md"
 requires-python = ">=3.15"
 authors = [{ name = "Matt Robenolt", email = "m@robenolt.com" }]
-dependencies = [
-    "click>=8.5.1",
-    "pyrage>=1.4.0",
-    "rich>=15.0.0",
-]
+dependencies = ["click>=8.5.1", "pyrage>=1.4.0", "rich>=15.0.0"]
 
 [project.scripts]
 colo = "colophon.cli:main"
 
 [dependency-groups]
-dev = [
-    "pytest>=9.1.1",
-    "ruff>=0.16",
-    "ty>=0.0.81",
-]
+dev = ["pytest>=9.1.1", "ruff>=0.16", "ty>=0.0.81"]
 
 [tool.ruff]
 target-version = "py315"
@@ -32,35 +24,35 @@ line-length = 100
 [tool.ruff.lint]
 select = ["ALL"]
 ignore = [
-    "T201",   # print is fine for CLI output
-    "D",      # docstring style
-    "CPY001", # no copyright header needed
-    "COM812", # conflicts with formatter
-    "TC003",  # stdlib type-only imports at top level are fine
-    "S603",   # subprocess with known binaries, not untrusted input
-    "S607",   # partial paths resolved via devShell PATH
-    "ARG001", # context manager protocol args
-    "TRY003", # f-string exception messages are fine
-    "EM102",  # same
-    "BLE001", # shims and remote fallbacks fail open by design
-    "PLW1510",# subprocess returncode is inspected explicitly at every call site
-    "EM101",  # literal exception messages are fine
-    "S310",   # remote ledger URL is supplied by the user
-    "S606",   # real git/gh binaries are invoked directly, no shell
-    "PLR2004",# protocol constants (SHA-40, hop limits, test expectations)
-    "PLR0911",# validators and flag parsers return early per rejected shape
-    "PLR0912",# command handlers dispatch on input shape
-    "PLR0913",# builders/recorders take keyword-only protocol fields
-    "PLR0915",# CLI parser and handler setup is long by nature
-    "FBT001", # click flags generate boolean positional args
-    "PLR0917",# click commands pass options as positional args
-    "C901",   # CLI and HTTP handlers are branchy by nature
+  "T201", # print is fine for CLI output
+  "D", # docstring style
+  "CPY001", # no copyright header needed
+  "COM812", # conflicts with formatter
+  "TC003", # stdlib type-only imports at top level are fine
+  "S603", # subprocess with known binaries, not untrusted input
+  "S607", # partial paths resolved via devShell PATH
+  "ARG001", # context manager protocol args
+  "TRY003", # f-string exception messages are fine
+  "EM102", # same
+  "BLE001", # shims and remote fallbacks fail open by design
+  "PLW1510", # subprocess returncode is inspected explicitly at every call site
+  "EM101", # literal exception messages are fine
+  "S310", # remote ledger URL is supplied by the user
+  "S606", # real git/gh binaries are invoked directly, no shell
+  "PLR2004", # protocol constants (SHA-40, hop limits, test expectations)
+  "PLR0911", # validators and flag parsers return early per rejected shape
+  "PLR0912", # command handlers dispatch on input shape
+  "PLR0913", # builders/recorders take keyword-only protocol fields
+  "PLR0915", # CLI parser and handler setup is long by nature
+  "FBT001", # click flags generate boolean positional args
+  "PLR0917", # click commands pass options as positional args
+  "C901", # CLI and HTTP handlers are branchy by nature
 ]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = [
-    "S101",   # assert is correct in tests
-    "INP001", # tests are not a package
+  "S101", # assert is correct in tests
+  "INP001", # tests are not a package
 ]
 
 [tool.ruff.format]

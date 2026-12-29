@@ -2,8 +2,8 @@
 
 Cryptographic provenance for AI-authored work. No bot accounts, no commit-message clutter, no private repo leaks.
 
-> *"Wait, were those my PRs? lol"*
-> *"Yep, both yours — authored by `mattrobenolt`, opened Dec 14 and Dec 15."*
+> _"Wait, were those my PRs? lol"_
+> _"Yep, both yours — authored by `mattrobenolt`, opened Dec 14 and Dec 15."_
 
 When you run coding agents in parallel, everything they ship lands under your personal identity: commits, pull requests, GitHub issues, review comments, Linear tickets. Two days later:
 
@@ -165,7 +165,9 @@ See [docs/SPEC.md](docs/SPEC.md) for the wire protocol and [docs/THREAT_MODEL.md
 ## Development
 
 ```sh
-just check       # ruff lint, format check, ty typecheck, pytest, worker WebCrypto tests
+just check       # lint, format checks, type checks, pytest, worker WebCrypto tests
+just lint        # run every linter and format check
+just fmt         # format all supported languages
 just worker-dev  # run the Cloudflare Worker locally with wrangler
 just serve       # run the local Python reference server
 nix build        # build the standalone colo Nix package

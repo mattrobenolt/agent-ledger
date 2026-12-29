@@ -8,13 +8,5 @@
   },
   "homepage": "https://github.com/mattrobenolt/colophon",
   "repository": "https://github.com/mattrobenolt/colophon",
-  "keywords": [
-    "colophon",
-    "provenance",
-    "attestation",
-    "dsse",
-    "in-toto",
-    "git",
-    "github"
-  ]
+  "keywords": ["colophon", "provenance", "attestation", "dsse", "in-toto", "git", "github"]
 }

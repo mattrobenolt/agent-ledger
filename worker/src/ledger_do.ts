@@ -167,7 +167,7 @@ export class LedgerDO {
 
     if (request.method === 'GET' && path.startsWith('/api/v1/log/entries/')) {
       const id = decodeURIComponent(path.slice('/api/v1/log/entries/'.length)).toLowerCase();
-      if (!/^[0-9a-f]{12,64}$/.test(id)) {
+      if (!/^[0-9a-f]{12,64}$/u.test(id)) {
         return jsonResponse({ error: 'entry id must be 12..64 lowercase hex characters' }, 400);
       }
       const rows = (
