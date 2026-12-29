@@ -1,0 +1,4 @@
+#!/bin/sh
+ROOT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+export PYTHONPATH="$ROOT_DIR/src${PYTHONPATH:+:$PYTHONPATH}"
+exec python3 -m agent_ledger.cli "$@"
