@@ -212,9 +212,10 @@ export class LedgerDO {
         const limit = Math.min(Number(body.limit || 50), 200);
         const rows = this.sql
           .exec(
-            "SELECT id, envelope_json, ingested_at FROM entries WHERE session_id = ? OR session_id LIKE ? ORDER BY ts DESC LIMIT ?",
+            "SELECT id, envelope_json, ingested_at FROM entries WHERE session_id = ? OR session_id LIKE ? OR session_id LIKE ? ORDER BY ts DESC LIMIT ?",
             sid,
             sid + "%",
+            "%" + sid,
             limit,
           )
           .toArray() as Array<{ id: string; envelope_json: string; ingested_at: string }>;

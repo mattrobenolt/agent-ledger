@@ -42,6 +42,12 @@ _SHA40_RE = re.compile(r"^[0-9a-fA-F]{40}$")
 _EMPTY_SHA = "0" * 40
 
 
+def _short_session(sid: str) -> str:
+    """Use the trailing random segment for UUIDv7/v1 (leading bits are timestamp)."""
+    clean = sid.strip()
+    return clean[-8:] if len(clean) > 8 else clean
+
+
 def _resolve_target_hashes(
     target: str,
 ) -> tuple[list[str], dict[str, str] | None, dict[str, Any] | None]:
@@ -956,11 +962,12 @@ def git_blame(
     for sha, lineno, author, text in lines:
         rec = cache[sha]
         if rec:
-            who_str = f"agent:{str(rec.get('session') or '')[:10]}"
+            sid = str(rec.get("session") or "")
+            who_str = f"agent:{_short_session(sid)}" if sid else "agent:sealed"
         elif sha == _EMPTY_SHA:
             who_str = "uncommitted"
         else:
-            who_str = f"human:{author[:14]}"
+            who_str = author[:18]
         click.echo(f"{sha[:8]} ({who_str:<18} {lineno:>4}) {text}")
 
 
@@ -1008,7 +1015,11 @@ def git_log(limit: int, remote: str | None, as_json: bool) -> None:
 
     for sha, author, date, subj in commits:
         rec = cache[sha]
-        tag = f"[agent:{str(rec.get('session') or '')[:8]}]" if rec else "[human]"
+        if rec:
+            sid = str(rec.get("session") or "")
+            tag = f"[agent:{_short_session(sid)}]" if sid else "[agent:sealed]"
+        else:
+            tag = "[-]"
         click.echo(f"{sha[:8]} {date} {tag:<17} {author:<16} {subj}")
 
 

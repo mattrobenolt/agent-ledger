@@ -152,8 +152,9 @@ class PublicLedgerStore:
     def query_session(self, session: str, *, limit: int = 50) -> list[dict[str, Any]]:
         rows = self.conn.execute(
             "SELECT id, envelope_json, ingested_at FROM entries "
-            "WHERE session_id = ? OR session_id LIKE ? ORDER BY ts DESC LIMIT ?",
-            (session, session + "%", min(limit, 200)),
+            "WHERE session_id = ? OR session_id LIKE ? OR session_id LIKE ? "
+            "ORDER BY ts DESC LIMIT ?",
+            (session, session + "%", "%" + session, min(limit, 200)),
         ).fetchall()
         return [_row_to_item(r) for r in rows]
 

@@ -175,8 +175,9 @@ class LedgerDB:
     def by_session(self, session_id: str, *, limit: int = 100) -> list[dict[str, Any]]:
         rows = self.conn.execute(
             "SELECT id, envelope_json, synced_at FROM entries "
-            "WHERE session_id = ? OR session_id LIKE ? ORDER BY ts DESC LIMIT ?",
-            (session_id, session_id + "%", limit),
+            "WHERE session_id = ? OR session_id LIKE ? OR session_id LIKE ? "
+            "ORDER BY ts DESC LIMIT ?",
+            (session_id, session_id + "%", "%" + session_id, limit),
         ).fetchall()
         return [_row_to_entry(r) for r in rows]
 
