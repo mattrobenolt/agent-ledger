@@ -59,7 +59,8 @@
   // Config / storage / runtime messaging
   // -------------------------------------------------------------------------
 
-  let config = { namespaceKey: '' };
+  const DEFAULT_SERVER_URL = 'https://colophon.m-a8f.workers.dev';
+  let config = { namespaceKey: '', serverUrl: DEFAULT_SERVER_URL };
 
   function storageGet(defaults) {
     if (globalThis.browser?.storage?.local) {
@@ -70,15 +71,28 @@
     });
   }
 
+  function normalizeServerUrl(raw) {
+    const value = typeof raw === 'string' ? raw.trim() : '';
+    if (!value) return DEFAULT_SERVER_URL;
+    try {
+      const url = new URL(value);
+      if (url.protocol !== 'https:' && url.protocol !== 'http:') return DEFAULT_SERVER_URL;
+      return value.replace(/\/+$/u, '');
+    } catch {
+      return DEFAULT_SERVER_URL;
+    }
+  }
+
   async function loadConfig() {
     let stored = {};
     try {
-      stored = await storageGet({ namespaceKey: '' });
+      stored = await storageGet({ namespaceKey: '', serverUrl: DEFAULT_SERVER_URL });
     } catch {
       stored = {};
     }
     return {
       namespaceKey: typeof stored?.namespaceKey === 'string' ? stored.namespaceKey : '',
+      serverUrl: normalizeServerUrl(stored?.serverUrl),
     };
   }
 
@@ -485,10 +499,20 @@
         });
       }
 
-      for (const comment of document.querySelectorAll('[id^="issuecomment-"]')) {
+      for (const comment of document.querySelectorAll(
+        '[id^="issuecomment-"], [id^="pullrequestreview-"], [id^="discussion_r"]',
+      )) {
         if (!/^(DIV|ARTICLE|LI|SECTION)$/u.test(comment.tagName)) continue;
         const fragment = comment.id;
-        if (!/^issuecomment-[A-Za-z0-9_-]+$/u.test(fragment)) continue;
+        let kind = null;
+        if (/^issuecomment-[A-Za-z0-9_-]+$/u.test(fragment)) {
+          kind = 'comment';
+        } else if (/^pullrequestreview-[A-Za-z0-9_-]+$/u.test(fragment)) {
+          kind = 'review';
+        } else if (/^discussion_r[0-9]+$/u.test(fragment)) {
+          kind = 'comment';
+        }
+        if (!kind) continue;
 
         const isHeader = comment.matches(
           '[data-testid="comment-header"], .timeline-comment-header, .comment-header',
@@ -508,7 +532,7 @@
         }
 
         targets.push({
-          key: `github:comment:${page.repoKey}#${page.number}:${fragment}`,
+          key: `github:${kind}:${page.repoKey}#${page.number}:${fragment}`,
           author: authorInfo ? authorInfo.login : null,
           anchorEl,
           placement,
@@ -669,15 +693,15 @@
     const login = author || entry.author || 'author';
     switch (entry.keyStatus) {
       case 'verified':
-        return `matches @${login}.keys`;
+        return `Signed by @${login}`;
       case 'mismatch':
-        return `not found in @${login}.keys`;
+        return `Key not in @${login}.keys`;
       case 'check-failed':
-        return `could not fetch @${login}.keys`;
+        return `Could not verify @${login}.keys`;
       case 'non-ssh':
-        return 'non-SSH key (not bindable to .keys)';
+        return 'Signed (non-SSH key)';
       default:
-        return 'GitHub author not found on page';
+        return 'Signed (author unknown)';
     }
   }
 
@@ -695,46 +719,89 @@
 
   function shortTimestamp(ts) {
     if (!ts || typeof ts !== 'string') return '';
-    return ts.replace('T', ' ').replace(/:\d\dZ$/u, ' UTC');
+    return ts.replace('T', ' ').replace(/:\d\d(?:\.\d+)?Z$/u, ' UTC');
   }
 
-  function shortSigner(signer) {
-    if (!signer || typeof signer !== 'string') return '';
-    const clean = signer.replace(/^SHA256:/u, '');
-    return clean.length > 12 ? `${clean.slice(0, 7)}…${clean.slice(-4)}` : clean;
+  function shortKeyType(keyType) {
+    if (!keyType || typeof keyType !== 'string') return '';
+    return keyType
+      .replace(/^ssh-/u, '')
+      .replace(/^ecdsa-sha2-nistp/u, 'ecdsa-p')
+      .replace(/^sk-/u, '');
   }
 
-  function showTooltip(badge, entry, author) {
+  function shortModelName(model) {
+    if (!model || typeof model !== 'string') return '';
+    const trimmed = model.trim();
+    const slash = trimmed.lastIndexOf('/');
+    return slash >= 0 && slash < trimmed.length - 1 ? trimmed.slice(slash + 1) : trimmed;
+  }
+
+  function selectPrimaryEntry(entries) {
+    const valid = entries.filter((e) => e && typeof e === 'object');
+    if (valid.length === 0) return null;
+    valid.sort((a, b) => {
+      const aVer = a.keyMatch === true ? 1 : 0;
+      const bVer = b.keyMatch === true ? 1 : 0;
+      if (aVer !== bVer) return bVer - aVer;
+      const aHasExt = a.ext && Object.keys(a.ext).length > 0 ? 1 : 0;
+      const bHasExt = b.ext && Object.keys(b.ext).length > 0 ? 1 : 0;
+      if (aHasExt !== bHasExt) return bHasExt - aHasExt;
+      return String(b.ts || '').localeCompare(String(a.ts || ''));
+    });
+    return { primary: valid[0], count: valid.length };
+  }
+
+  function showTooltip(badge, entry, author, totalCount) {
     const tip = ensureFloatingTooltip();
     tip.textContent = '';
 
     const verified = entry.keyMatch === true;
     const head = document.createElement('div');
-    head.className = verified
-      ? 'colophon-tooltip__head colophon-tooltip__head--verified'
-      : 'colophon-tooltip__head colophon-tooltip__head--unverified';
-    if (verified && author) {
-      head.textContent = `✓ Verified agent · @${author}`;
-    } else if (verified) {
-      head.textContent = '✓ Verified agent';
-    } else {
-      head.textContent = `Agent-authored (${keyStatusText(entry, author)})`;
+    head.className = 'colophon-tooltip__head';
+
+    const statusSpan = document.createElement('span');
+    statusSpan.className = verified
+      ? 'colophon-tooltip__status--verified'
+      : 'colophon-tooltip__status--unverified';
+    statusSpan.textContent = verified
+      ? author
+        ? `✓ Signed by @${author}`
+        : '✓ Verified signature'
+      : keyStatusText(entry, author);
+    head.append(statusSpan);
+
+    const algo = shortKeyType(entry.keyType);
+    if (algo) {
+      const algoSpan = document.createElement('span');
+      algoSpan.className = 'colophon-tooltip__algo';
+      algoSpan.textContent = algo;
+      head.append(algoSpan);
     }
     tip.append(head);
 
     const ext = entry.ext && typeof entry.ext === 'object' ? entry.ext : null;
-    if (ext && Object.keys(ext).length > 0) {
-      const meta = document.createElement('div');
-      meta.className = 'colophon-tooltip__meta';
-      const ordered = [];
-      if (ext.agent) ordered.push(['Tool', String(ext.agent)]);
-      if (ext.model) ordered.push(['Model', String(ext.model)]);
-      if (ext.name) ordered.push(['Agent', String(ext.name)]);
+    const rows = [];
+    if (ext) {
+      if (ext.agent) rows.push(['Agent', String(ext.agent)]);
+      if (ext.model) rows.push(['Model', String(ext.model)]);
+      if (ext.name) rows.push(['Name', String(ext.name)]);
       for (const [k, v] of Object.entries(ext)) {
         if (k === 'agent' || k === 'model' || k === 'name') continue;
-        ordered.push([k, String(v)]);
+        rows.push([k, String(v)]);
       }
-      for (const [k, v] of ordered) {
+    }
+    if (entry.sealed && rows.length === 0) {
+      rows.push(['Session', 'Sealed (encrypted)']);
+    }
+    if (totalCount > 1) {
+      rows.push(['Attestations', `${totalCount} entries`]);
+    }
+
+    if (rows.length > 0) {
+      const meta = document.createElement('div');
+      meta.className = 'colophon-tooltip__meta';
+      for (const [k, v] of rows) {
         const row = document.createElement('div');
         row.className = 'colophon-tooltip__kv';
         const keyEl = document.createElement('span');
@@ -751,12 +818,17 @@
 
     const foot = document.createElement('div');
     foot.className = 'colophon-tooltip__foot';
-    const parts = [
+    const footParts = [
       shortTimestamp(entry.ts || entry.ingestedAt),
-      entry.id ? `entry ${entry.id.slice(0, 8)}` : '',
-      entry.signer ? `key ${shortSigner(entry.signer)}` : '',
+      entry.id ? entry.id.slice(0, 12) : '',
     ].filter(Boolean);
-    foot.textContent = parts.join(' · ');
+    foot.textContent = footParts.join(' · ');
+    if (entry.id) {
+      const hint = document.createElement('span');
+      hint.className = 'colophon-tooltip__hint';
+      hint.textContent = 'Click for proof ↗';
+      foot.append(hint);
+    }
     tip.append(foot);
 
     tip.classList.add('colophon-tooltip--visible');
@@ -778,37 +850,48 @@
     }
   }
 
-  function badgeLabelText(entry, verified) {
+  function badgeLabelText(entry, verified, totalCount) {
     const ext = entry.ext && typeof entry.ext === 'object' ? entry.ext : null;
     const prefix = verified ? '✓ ' : '';
+    const suffix = totalCount > 1 ? ` +${totalCount - 1}` : '';
     if (ext && (ext.agent || ext.model)) {
-      const parts = [ext.agent, ext.model].filter(Boolean).map(String);
-      return `${prefix}${parts.join(' · ')}`;
+      const parts = [
+        ext.agent ? String(ext.agent) : '',
+        ext.model ? shortModelName(String(ext.model)) : '',
+      ].filter(Boolean);
+      return `${prefix}${parts.join(' · ')}${suffix}`;
     }
-    return `${prefix}Agent-authored`;
+    return `${prefix}agent${suffix}`;
   }
 
-  function createBadge(entry, author) {
+  function createBadge(entry, author, totalCount) {
     const verified = entry.keyMatch === true;
-    const badge = document.createElement('span');
+    const hasLink = typeof entry.id === 'string' && entry.id.length >= 12;
+    const badge = document.createElement(hasLink ? 'a' : 'span');
     badge.className = verified
       ? 'colophon-badge colophon-badge--verified'
       : 'colophon-badge colophon-badge--unverified';
-    badge.tabIndex = 0;
-    badge.setAttribute('role', 'note');
+    if (hasLink) {
+      badge.href = `${config.serverUrl}/e/${entry.id.slice(0, 12)}`;
+      badge.target = '_blank';
+      badge.rel = 'noopener noreferrer';
+    } else {
+      badge.tabIndex = 0;
+      badge.setAttribute('role', 'note');
+    }
 
     const label = document.createElement('span');
     label.className = 'colophon-badge__label';
-    const labelText = badgeLabelText(entry, verified);
+    const labelText = badgeLabelText(entry, verified, totalCount);
     label.textContent = labelText;
     badge.append(label);
 
-    badge.addEventListener('mouseenter', () => showTooltip(badge, entry, author));
+    badge.addEventListener('mouseenter', () => showTooltip(badge, entry, author, totalCount));
     badge.addEventListener('mouseleave', hideTooltip);
-    badge.addEventListener('focus', () => showTooltip(badge, entry, author));
+    badge.addEventListener('focus', () => showTooltip(badge, entry, author, totalCount));
     badge.addEventListener('blur', hideTooltip);
 
-    badge.setAttribute('aria-label', labelText);
+    badge.setAttribute('aria-label', `Colophon provenance: ${labelText}`);
     return badge;
   }
 
@@ -823,14 +906,13 @@
 
     if (!Array.isArray(entries) || entries.length === 0) return;
 
+    const selected = selectPrimaryEntry(entries);
+    if (!selected) return;
+
     const group = document.createElement('span');
     group.className = 'colophon-badge-group';
     group.dataset.colophonKey = target.key;
-    for (const entry of entries) {
-      if (!entry || typeof entry !== 'object') continue;
-      group.append(createBadge(entry, target.author || null));
-    }
-    if (!group.childElementCount) return;
+    group.append(createBadge(selected.primary, target.author || null, selected.count));
 
     if (target.placement === 'after') {
       target.anchorEl.insertAdjacentElement('afterend', group);
@@ -935,6 +1017,11 @@
     document.addEventListener('turbo:render', onNavigation);
     document.addEventListener('pjax:end', onNavigation);
     window.addEventListener('popstate', onNavigation);
+    window.addEventListener('scroll', hideTooltip, { passive: true, capture: true });
+    window.addEventListener('resize', hideTooltip, { passive: true });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') hideTooltip();
+    });
     addStorageChangeListener();
 
     scanPage();
