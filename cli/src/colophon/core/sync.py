@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import contextlib
 import json
-import os
 import subprocess
 import sys
 import urllib.error
 import urllib.request
 from typing import TYPE_CHECKING, Any
 
+from .config import get_bool_setting, get_str_setting
 from .signing import ssh_pubkey_fingerprint, verify_dsse
 from .spec import decode_statement, entry_id
 
@@ -21,12 +21,10 @@ DEFAULT_REMOTE_URL = "https://colophon.m-a8f.workers.dev"
 
 
 def default_remote_url() -> str | None:
-    if "COLOPHON_REMOTE" in os.environ:
-        raw = os.environ["COLOPHON_REMOTE"].strip()
-        if not raw or raw.lower() in ("off", "none", "local", "0", "false"):
-            return None
-        return raw.rstrip("/")
-    return DEFAULT_REMOTE_URL
+    raw = get_str_setting("remote", "COLOPHON_REMOTE", default=DEFAULT_REMOTE_URL)
+    if not raw or raw.lower() in ("off", "none", "local", "0", "false"):
+        return None
+    return raw.rstrip("/")
 
 
 def _http_json(
@@ -138,7 +136,7 @@ def verify_entry_offline(
 def spawn_background_sync() -> None:
     if not default_remote_url():
         return
-    if os.environ.get("COLOPHON_AUTO_SYNC", "1") == "0":
+    if not get_bool_setting("auto_sync", "COLOPHON_AUTO_SYNC", default=True):
         return
     with contextlib.suppress(OSError):
         subprocess.Popen(

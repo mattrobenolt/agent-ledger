@@ -12,6 +12,13 @@ from typing import Any
 
 import click
 
+from .core.config import (
+    KNOWN_KEYS,
+    default_config_path,
+    load_config,
+    parse_config_value,
+    save_config,
+)
 from .core.context import AgentContext, detect_context
 from .core.db import LedgerDB, default_db_path
 from .core.enrich import normalize_entry
@@ -601,6 +608,67 @@ def serve(host: str, port: int, db: str) -> None:
     finally:
         httpd.server_close()
         store.close()
+
+
+@main.group("config")
+def config_group() -> None:
+    """View or update ~/.config/colophon/config.toml (env vars override)."""
+
+
+@config_group.command("list")
+@click.option("--json", "as_json", is_flag=True)
+def config_list(as_json: bool) -> None:
+    """Show all settings in ~/.config/colophon/config.toml."""
+    cfg_path = default_config_path()
+    data = load_config(cfg_path)
+    if as_json:
+        click.echo(json.dumps({"path": str(cfg_path), "values": data}, indent=2))
+        return
+    click.echo(f"config: {cfg_path}")
+    if not data:
+        click.echo("  (no overrides set; using defaults)")
+        return
+    for k, v in sorted(data.items()):
+        click.echo(f"  {k} = {v}")
+
+
+@config_group.command("get")
+@click.argument("key", type=click.Choice(sorted(KNOWN_KEYS)))
+def config_get(key: str) -> None:
+    """Get a single config value."""
+    data = load_config()
+    if key not in data:
+        raise SystemExit(1)
+    val = data[key]
+    click.echo("true" if val is True else ("false" if val is False else str(val)))
+
+
+@config_group.command("set")
+@click.argument("key", type=click.Choice(sorted(KNOWN_KEYS)))
+@click.argument("value")
+def config_set(key: str, value: str) -> None:
+    """Set a config value in ~/.config/colophon/config.toml."""
+    try:
+        parsed = parse_config_value(key, value)
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+    data = load_config()
+    data[key] = parsed
+    path = save_config(data)
+    click.echo(f"{path}: {key} = {parsed}")
+
+
+@config_group.command("unset")
+@click.argument("key", type=click.Choice(sorted(KNOWN_KEYS)))
+def config_unset(key: str) -> None:
+    """Remove a config key from ~/.config/colophon/config.toml."""
+    data = load_config()
+    if key in data:
+        del data[key]
+        save_config(data)
+        click.echo(f"unset {key}")
+    else:
+        click.echo(f"{key} was not set")
 
 
 @main.group("keys")

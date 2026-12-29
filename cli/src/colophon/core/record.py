@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from .config import get_bool_setting
 from .db import LedgerDB, utc_now
 from .seal import resolve_recipients, seal_json
 from .signing import read_pubkey_line, resolve_signing_key, sign_statement
@@ -51,7 +52,9 @@ def record_attestation(
             "No SSH signing key found. Set COLOPHON_SIGNING_KEY or git user.signingkey."
         )
 
-    should_seal = seal if seal is not None else (os.environ.get("COLOPHON_SEAL", "1") != "0")
+    should_seal = (
+        seal if seal is not None else get_bool_setting("seal", "COLOPHON_SEAL", default=True)
+    )
     sealed_blob: str | None = None
     public_session: str | None = ctx.session_id
 
@@ -73,7 +76,7 @@ def record_attestation(
         public_session = None
 
     public_ext = dict(ext) if ext else {}
-    if os.environ.get("COLOPHON_PUBLIC_META") == "1":
+    if get_bool_setting("public_meta", "COLOPHON_PUBLIC_META", default=False):
         public_ext.setdefault("agent", ctx.agent)
         if ctx.model:
             public_ext.setdefault("model", ctx.model)

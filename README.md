@@ -129,12 +129,12 @@ colo attest linear:uuid:9f3c...
 
 ### Configuration
 
-All settings are optional environment variables:
+Settings live in `~/.config/colophon/config.toml` (managed via `colo config set <key> <value>` or `/colophon` in pi) and can be overridden per command with environment variables:
 
-- `COLOPHON_PUBLIC_META=1`: opt into publishing `agent` and `model` in `predicate.ext` while keeping `session` `age`-sealed.
-- `COLOPHON_SEAL=0`: publish `session` in plaintext instead of `age`-sealing (enables remote `colo session <id>` lookup across machines).
-- `COLOPHON_REMOTE=<url|off>`: point at a self-hosted Worker or disable remote sync (`off`).
-- `COLOPHON_SIGNING_KEY=<path>`: override `git config user.signingkey`.
+- `public_meta = true` (`COLOPHON_PUBLIC_META=1`): opt into publishing module-defined public metadata in `predicate.ext` while keeping `session` `age`-sealed (each harness module chooses what it exposes; for example, the `pi` module exposes `agent` and `model`).
+- `seal = false` (`COLOPHON_SEAL=0`): publish `session` in plaintext instead of `age`-sealing (enables remote `colo session <id>` lookup across machines).
+- `remote = "<url|off>"` (`COLOPHON_REMOTE`): point at a self-hosted Worker or disable remote sync (`off`).
+- `signing_key = "<path>"` (`COLOPHON_SIGNING_KEY`): override `git config user.signingkey`.
 - `COLOPHON_NAMESPACE_KEY=<secret>`: key subject hashes with `HMAC-SHA256` for private namespaces.
 
 ### Integrations

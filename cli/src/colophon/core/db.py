@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Self
@@ -83,11 +84,24 @@ class LedgerDB:
 
     def _init_schema(self) -> None:
         self.conn.execute("PRAGMA busy_timeout = 5000")
-        # If an older pre-opaque entries table exists, drop and recreate (local cache only).
-        cols = {row["name"] for row in self.conn.execute("PRAGMA table_info(entries)").fetchall()}
-        if cols and "signer" not in cols:
-            self.conn.executescript("DROP TABLE IF EXISTS key_index; DROP TABLE IF EXISTS entries;")
-        self.conn.executescript(SCHEMA)
+        for attempt in range(5):
+            try:
+                # If an older pre-opaque entries table exists, drop and recreate (local cache only).
+                cols = {
+                    row["name"]
+                    for row in self.conn.execute("PRAGMA table_info(entries)").fetchall()
+                }
+                if cols and "signer" not in cols:
+                    self.conn.executescript(
+                        "DROP TABLE IF EXISTS key_index; DROP TABLE IF EXISTS entries;"
+                    )
+                self.conn.executescript(SCHEMA)
+            except sqlite3.OperationalError:
+                if attempt == 4:
+                    raise
+                time.sleep(0.05 * (attempt + 1))
+            else:
+                return
 
     def close(self) -> None:
         self.conn.close()

@@ -825,3 +825,29 @@ def test_multi_recipient_age_sealing_and_keygen(harness: Harness) -> None:
         ).stdout
     )
     assert age_pub not in listed2["active_recipients"]
+
+    # colo config set/get/list/unset persists to config.toml and drives public_meta.
+    harness.run(
+        ["colo", "config", "set", "public_meta", "true"],
+        agent=False,
+        extra={"XDG_CONFIG_HOME": str(xdg_cfg)},
+    )
+    cfg_val = harness.run(
+        ["colo", "config", "get", "public_meta"],
+        agent=False,
+        extra={"XDG_CONFIG_HOME": str(xdg_cfg)},
+    ).stdout.strip()
+    assert cfg_val == "true"
+    harness.run(
+        ["colo", "attest", "linear:issue:CFG-1"],
+        agent=True,
+        extra={"XDG_CONFIG_HOME": str(xdg_cfg)},
+    )
+    who_cfg = json.loads(
+        harness.run(
+            ["colo", "who", "linear:issue:CFG-1", "--json"],
+            agent=False,
+            extra={"XDG_CONFIG_HOME": str(xdg_cfg)},
+        ).stdout
+    )
+    assert who_cfg[0]["ext"] == {"agent": "pi", "model": "gemini-4-neon"}
