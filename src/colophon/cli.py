@@ -14,6 +14,7 @@ from typing import Any
 
 import click
 
+from . import __version__
 from .context import AgentContext, detect_context
 from .db import LedgerDB, default_db_path
 from .enrich import enrich_git_commit, enrich_github_ref, find_pi_session_file, normalize_entry
@@ -340,6 +341,7 @@ exec "{python_bin}" -m colophon.cli "$@"
 
 
 @click.group(context_settings={"help_option_names": ["-h", "--help"]})
+@click.version_option(__version__, prog_name="colo")
 def main() -> None:
     """Colophon — cryptographic provenance for AI-authored work."""
 
