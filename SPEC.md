@@ -39,7 +39,7 @@ digest.sha256 = lowercase_hex(HMAC-SHA256(namespace_key, UTF-8(subject_uri)))
     { "name": "primary", "digest": { "sha256": "<64-hex>" } },
     { "name": "hint:patch", "digest": { "sha256": "<64-hex>" } }
   ],
-  "predicateType": "https://colophon.dev/provenance/v1",
+  "predicateType": "https://github.com/mattrobenolt/colophon/provenance/v1",
   "predicate": {
     "ts": "2026-12-28T23:00:00Z",
     "session": "<optional opaque session GUID>",

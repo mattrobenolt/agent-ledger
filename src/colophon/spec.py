@@ -14,7 +14,7 @@ from .util import parse_github_url
 
 IN_TOTO_STATEMENT_TYPE = "https://in-toto.io/Statement/v1"
 IN_TOTO_PAYLOAD_TYPE = "application/vnd.in-toto+json"
-PREDICATE_TYPE_V1 = "https://colophon.dev/provenance/v1"
+PREDICATE_TYPE_V1 = "https://github.com/mattrobenolt/colophon/provenance/v1"
 SSHSIG_NAMESPACE = "colophon"
 
 _HEX64_RE = re.compile(r"^[0-9a-f]{64}$")

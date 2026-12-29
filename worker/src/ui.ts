@@ -121,7 +121,7 @@ const LENSES = {
     </div>
     <pre class="code mono">{
   "_type": "https://in-toto.io/Statement/v1",
-  "predicateType": "https://colophon.dev/provenance/v1",
+  "predicateType": "https://github.com/mattrobenolt/colophon/provenance/v1",
   "subject": [{ "name": "primary", "digest": { "sha256": "7d3a4083bfd7c4c1...6c503ee" } }],
   "predicate": {
     "session": "01a2bf3f-f5c0-7641-ac7d-ec921a290520",   // or age-encrypted

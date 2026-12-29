@@ -28,7 +28,7 @@ async function signEnvelope(keyPath, pubkey) {
   const statement = {
     _type: IN_TOTO_STATEMENT_TYPE,
     subject: [{ name: "primary", digest: { sha256: await sha256Hex("linear:uuid:abc-123") } }],
-    predicateType: "https://colophon.dev/provenance/v1",
+    predicateType: "https://github.com/mattrobenolt/colophon/provenance/v1",
     predicate: {
       session: "01a2bed0-17d6-73af-a989-4ce2a8ed5504",
       ts: "2026-12-28T23:10:00Z",

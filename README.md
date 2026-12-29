@@ -29,7 +29,7 @@ Colophon stores only signed, opaque claims. The server never sees repository nam
 ```json
 {
   "_type": "https://in-toto.io/Statement/v1",
-  "predicateType": "https://colophon.dev/provenance/v1",
+  "predicateType": "https://github.com/mattrobenolt/colophon/provenance/v1",
   "subject": [
     {
       "name": "primary",
