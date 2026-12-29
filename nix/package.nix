@@ -2,10 +2,10 @@
   lib,
   age,
   openssh,
-  python315Packages,
+  python314Packages,
 }:
 
-python315Packages.buildPythonApplication {
+python314Packages.buildPythonApplication {
   pname = "colophon";
   version = "0.1.0";
   pyproject = true;
@@ -21,12 +21,12 @@ python315Packages.buildPythonApplication {
   };
 
   build-system = [
-    python315Packages.uv-build
+    python314Packages.uv-build
   ];
 
   dependencies = [
-    python315Packages.click
-    python315Packages.rich
+    python314Packages.click
+    python314Packages.rich
   ];
 
   # pyrage is not in nixpkgs yet; wrap `age` + `openssh` into PATH instead.

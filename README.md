@@ -68,7 +68,7 @@ Tools can speak the single-endpoint DSSE API natively (`POST /api/v1/log/entries
 
 ## Getting started
 
-Requires [`uv`](https://docs.astral.sh/uv/) (Python 3.15) and an SSH signing key (`ssh-ed25519`, `ecdsa-sha2-nistp384`, `ecdsa-sha2-nistp521`, or RSA >= 3072-bit) configured in `git config user.signingkey` or `~/.ssh/`.
+Requires [`uv`](https://docs.astral.sh/uv/) (Python 3.14+) and an SSH signing key (`ssh-ed25519`, `ecdsa-sha2-nistp384`, `ecdsa-sha2-nistp521`, or RSA >= 3072-bit) configured in `git config user.signingkey` or `~/.ssh/`.
 
 Try it immediately without installing:
 
