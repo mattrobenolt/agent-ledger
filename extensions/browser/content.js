@@ -292,6 +292,16 @@
       }
     }
 
+    // New GitHub React PR/Issue header: author link sits in the header container near h1.
+    const titleEl = findTitleAnchor();
+    const headerContainer =
+      titleEl?.closest('header, [data-testid*="header"], [class*="Header"]') ||
+      titleEl?.parentElement?.parentElement;
+    if (headerContainer) {
+      const info = findAuthorLink(headerContainer);
+      if (info) return info.login;
+    }
+
     const firstComment = document.querySelector('[id^="issuecomment-"]');
     if (firstComment) {
       const isHeader = firstComment.matches(
@@ -549,7 +559,13 @@
     if (!anchor || !anchor.isConnected || !target.key) return;
 
     const existing = anchorStates.get(anchor);
-    if (existing && existing.key === target.key) return;
+    if (
+      existing &&
+      existing.key === target.key &&
+      (existing.author || null) === (target.author || null)
+    ) {
+      return;
+    }
     if (existing && existing.badgeEl && existing.badgeEl.isConnected) {
       existing.badgeEl.remove();
     }
