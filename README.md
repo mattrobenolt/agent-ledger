@@ -72,19 +72,19 @@ The service runs live at [https://colophon.m-a8f.workers.dev](https://colophon.m
 
 ```sh
 # Raw record held by the public server (no repo, title, or username):
-uv run colo who https://github.com/mattrobenolt/agent-ledger/pull/1 --remote-only --raw
+uv run colo who https://github.com/mattrobenolt/colophon/pull/1 --remote-only --raw
 
 # Enriched locally with gh CLI, GitHub SSH key verification, and local pi session:
-uv run colo who https://github.com/mattrobenolt/agent-ledger/pull/1 --remote-only
-# https://github.com/mattrobenolt/agent-ledger/pull/1  [remote, verified]
+uv run colo who https://github.com/mattrobenolt/colophon/pull/1 --remote-only
+# https://github.com/mattrobenolt/colophon/pull/1  [remote, verified]
 #   session: 01a2bf3f-f5c0-7641-ac7d-ec921a290520
 #   signer:  SHA256:y5h8gnhTKT/qY8VCQ2JXwpxYb7eDbZ8S2XD1nHxjmpU
 #   pi log:  ~/.pi/agent/sessions/..._01a2bf3f-f5c0-7641-ac7d-ec921a290520.jsonl
-#   github:  mattrobenolt/agent-ledger#1 [MERGED] @mattrobenolt (key verified)
+#   github:  mattrobenolt/colophon#1 [MERGED] @mattrobenolt (key verified)
 
 # Survives GitHub squash merges via client-side same-signer relations[]:
 uv run colo who 17da8f2ad7 --remote-only
-#   git:     mattrobenolt/agent-ledger 17da8f2ad7 feat: add GitHub enrichment (#1)
+#   git:     mattrobenolt/colophon 17da8f2ad7 feat: add GitHub enrichment (#1)
 #   via squashed_from: entry=abe6ca32b7 session=01a2bf3f
 
 # Line-level agent blame in one batched lookup:

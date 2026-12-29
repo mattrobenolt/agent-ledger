@@ -79,7 +79,7 @@
   <rect class="pill-p" x="642" y="282" width="198" height="22" rx="4" />
   <text class="mono purple" x="650" y="297" font-size="11">→ ~/.pi/.../01a2bf3f.jsonl</text>
   <text class="mono fg" x="642" y="324" font-size="11.5">model: google/gemini-4-neon</text>
-  <text class="mono fg" x="642" y="344" font-size="11.5">cwd:   ~/code/agent-ledger</text>
+  <text class="mono fg" x="642" y="344" font-size="11.5">cwd:   ~/code/colophon</text>
   <text class="sans muted" x="642" y="370" font-size="11.5">Jump to the thread, or wake the</text>
   <text class="sans muted" x="642" y="386" font-size="11.5">exact session when an issue closes.</text>
 </svg>

@@ -99,7 +99,7 @@ export const EXPLORER_HTML = `<!doctype html>
     </form>
     <div class="examples">
       <span class="muted">Live examples:</span>
-      <button class="ex-btn" data-q="https://github.com/mattrobenolt/agent-ledger/pull/1">PR #1</button>
+      <button class="ex-btn" data-q="https://github.com/mattrobenolt/colophon/pull/1">PR #1</button>
       <button class="ex-btn" data-q="17da8f2ad7bd9f339fdae07a81cf0598073328dd">Squash commit 17da8f2</button>
       <button class="ex-btn" data-q="0000000000000000000000000000000000000000">Unknown SHA</button>
     </div>
@@ -109,7 +109,7 @@ export const EXPLORER_HTML = `<!doctype html>
 
   <footer>
     <span>DSSE + in-toto v1 · OpenSSH SSHSIG (P-384/521, Ed25519, RSA≥3072) + FIPS 204 ML-DSA-65/87</span>
-    <span><a href="/api/v1/info">/api/v1/info</a> · <a href="https://github.com/mattrobenolt/agent-ledger">GitHub</a></span>
+    <span><a href="/api/v1/info">/api/v1/info</a> · <a href="https://github.com/mattrobenolt/colophon">GitHub</a></span>
   </footer>
 </main>
 <script>
@@ -143,7 +143,7 @@ const LENSES = {
         <span class="pill pill-green">✓ Agent-authored</span>
       </div>
       <div class="kv mono">
-        <div class="k">lookup</div><div>sha256("github:pr:mattrobenolt/agent-ledger#1")</div>
+        <div class="k">lookup</div><div>sha256("github:pr:mattrobenolt/colophon#1")</div>
         <div class="k">verified</div><div>signer key ∈ github.com/mattrobenolt.keys</div>
         <div class="k">squash</div><div>commit 17da8f2 → squashed_from → PR #1</div>
       </div>
@@ -157,9 +157,9 @@ const LENSES = {
     </div>
     <div class="kv mono">
       <div class="k">session</div><div>01a2bf3f-f5c0-7641-ac7d-ec921a290520</div>
-      <div class="k">pi log</div><div>~/.pi/agent/sessions/--agent-ledger--/2026-12-29..._01a2bf3f.jsonl</div>
+      <div class="k">pi log</div><div>~/.pi/agent/sessions/--colophon--/2026-12-29..._01a2bf3f.jsonl</div>
       <div class="k">model</div><div>google/gemini-4-neon</div>
-      <div class="k">cwd</div><div>/Users/matt/code/agent-ledger</div>
+      <div class="k">cwd</div><div>/Users/matt/code/colophon</div>
       <div class="k">next</div><div style="color:var(--purple)">Issue closed → wake session 01a2bf3f with full context</div>
     </div>
     <p class="note">Your CLI maps the opaque session ID straight to the local transcript, and can resume the exact session when an issue gets resolved.</p>
