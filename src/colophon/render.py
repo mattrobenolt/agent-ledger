@@ -49,11 +49,17 @@ def render_who(target: str, records: list[dict[str, Any]]) -> None:
 
         local = r.get("local") or {}
         unsealed = local.get("unsealed")
+        ext = r.get("ext")
         if isinstance(unsealed, dict):
             parts = [unsealed.get("agent"), unsealed.get("name"), unsealed.get("model")]
             summary = " · ".join(str(p) for p in parts if p)
             if summary:
                 tbl.add_row("actor", f"[cyan]{summary}[/cyan]")
+        elif isinstance(ext, dict):
+            parts = [ext.get("agent"), ext.get("name"), ext.get("model")]
+            summary = " · ".join(str(p) for p in parts if p)
+            if summary:
+                tbl.add_row("actor", f"[cyan]{summary}[/cyan] [dim](public)[/dim]")
         if local.get("signer_identity"):
             tbl.add_row("identity", f"{local['signer_identity']} [dim](allowed_signers)[/dim]")
         if local.get("pi_session_file"):

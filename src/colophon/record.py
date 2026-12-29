@@ -63,7 +63,7 @@ def record_attestation(
         public_session = None
 
     public_ext = dict(ext) if ext else {}
-    if not should_seal and os.environ.get("COLOPHON_PUBLIC_META") == "1":
+    if os.environ.get("COLOPHON_PUBLIC_META") == "1":
         public_ext.setdefault("agent", ctx.agent)
         if ctx.model:
             public_ext.setdefault("model", ctx.model)
