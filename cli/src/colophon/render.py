@@ -27,6 +27,43 @@ def _session_color(sid: str) -> str:
     return _PALETTE[sum(ord(c) for c in sid) % len(_PALETTE)]
 
 
+def _short_model(model: object) -> str:
+    s = str(model or "")
+    return s.rsplit("/", 1)[-1] if "/" in s else s
+
+
+def _short_signer(signer: object) -> str:
+    clean = str(signer or "").removeprefix("SHA256:")
+    return f"{clean[:7]}…{clean[-4:]}" if len(clean) > 12 else clean
+
+
+def _describe_event(r: dict[str, Any], local: dict[str, Any]) -> str | None:
+    unsealed = _as_dict(local.get("unsealed"))
+    if unsealed.get("via"):
+        return str(unsealed["via"])
+    rel_types = [
+        str(rel.get("type"))
+        for rel in (r.get("relations") or [])
+        if isinstance(rel, dict) and rel.get("type")
+    ]
+    if "squashed_from" in rel_types:
+        return "PR squash merge"
+    if "amended_from" in rel_types:
+        return "commit amend"
+    if "rebased_from" in rel_types:
+        return "rebase"
+    if "cherry_picked_from" in rel_types:
+        return "cherry-pick"
+    if isinstance(local.get("github"), dict):
+        kind = local["github"].get("kind")
+        return f"github {kind}" if kind else "github"
+    if isinstance(local.get("git"), dict):
+        return "git commit"
+    if isinstance(local.get("linear"), dict):
+        return "linear issue"
+    return None
+
+
 def render_who(target: str, records: list[dict[str, Any]]) -> None:
     for r in records:
         sig_badge = "[green]✓ verified[/green]" if r["verified"] else "[red]✗ UNVERIFIED[/red]"
@@ -37,44 +74,20 @@ def render_who(target: str, records: list[dict[str, Any]]) -> None:
         tbl.add_column(style="dim", justify="right", no_wrap=True)
         tbl.add_column()
 
-        sid = r.get("session")
-        if sid:
-            color = _session_color(str(sid))
-            tbl.add_row("session", f"[{color}]{sid}[/{color}]")
-        else:
-            tbl.add_row("session", "[dim](sealed)[/dim]")
+        local = _as_dict(r.get("local"))
+        event_desc = _describe_event(r, local)
+        if event_desc:
+            tbl.add_row("event", f"[bold]{event_desc}[/bold]")
 
-        tbl.add_row("signer", f"[dim]{r['signer']}[/dim]")
-        tbl.add_row("entry", f"[dim]{r['id'][:12]}[/dim]")
-        tbl.add_row("when", str(r.get("ts") or "-"))
-
-        local = r.get("local") or {}
-        unsealed = local.get("unsealed")
-        ext = r.get("ext")
-        if isinstance(unsealed, dict):
-            parts = [unsealed.get("agent"), unsealed.get("name"), unsealed.get("model")]
-            summary = " · ".join(str(p) for p in parts if p)
-            if summary:
-                tbl.add_row("actor", f"[cyan]{summary}[/cyan]")
-            if unsealed.get("rex_block"):
-                tbl.add_row("rex", f"[dim]{unsealed['rex_block']}[/dim]")
-        elif isinstance(ext, dict):
-            parts = [ext.get("agent"), ext.get("name"), ext.get("model")]
-            summary = " · ".join(str(p) for p in parts if p)
-            if summary:
-                tbl.add_row("actor", f"[cyan]{summary}[/cyan] [dim](public)[/dim]")
-        if local.get("signer_identity"):
-            tbl.add_row("identity", f"{local['signer_identity']} [dim](allowed_signers)[/dim]")
-        if local.get("pi_session_file"):
-            tbl.add_row("pi log", f"[blue]{local['pi_session_file']}[/blue]")
-        git_meta = local.get("git")
-        if isinstance(git_meta, dict):
+        git_meta = _as_dict(local.get("git"))
+        if git_meta:
             tbl.add_row(
                 "git",
-                f"{git_meta['repo']} [yellow]{git_meta['sha'][:10]}[/yellow] {git_meta['subject']}",
+                f"{git_meta['repo']} [yellow]{str(git_meta['sha'])[:10]}[/yellow] "
+                f"{git_meta['subject']}",
             )
-        gh_meta = local.get("github")
-        if isinstance(gh_meta, dict):
+        gh_meta = _as_dict(local.get("github"))
+        if gh_meta:
             auth = gh_meta.get("author") or "?"
             v = gh_meta.get("author_key_verified")
             v_str = (
@@ -87,18 +100,60 @@ def render_who(target: str, records: list[dict[str, Any]]) -> None:
                 f"{gh_meta['repo']}#{gh_meta['number']} [bold]{gh_meta.get('state')}[/bold] "
                 f"@{auth}{v_str} — {gh_meta.get('title')}",
             )
-        lin_meta = local.get("linear")
-        if isinstance(lin_meta, dict):
+        lin_meta = _as_dict(local.get("linear"))
+        if lin_meta:
             ident = lin_meta.get("identifier") or lin_meta.get("uuid") or "?"
             state = f" [bold]{lin_meta['state']}[/bold]" if lin_meta.get("state") else ""
             title_part = f" — {lin_meta['title']}" if lin_meta.get("title") else ""
             tbl.add_row("linear", f"{ident}{state}{title_part}")
+
+        unsealed = _as_dict(local.get("unsealed"))
+        ext = _as_dict(r.get("ext"))
+        if unsealed:
+            parts = [
+                unsealed.get("agent"),
+                unsealed.get("name"),
+                _short_model(unsealed.get("model")),
+            ]
+            summary = " · ".join(str(p) for p in parts if p)
+            if summary:
+                tbl.add_row("actor", f"[cyan]{summary}[/cyan]")
+        elif ext:
+            parts = [ext.get("agent"), ext.get("name"), _short_model(ext.get("model"))]
+            summary = " · ".join(str(p) for p in parts if p)
+            if summary:
+                tbl.add_row("actor", f"[cyan]{summary}[/cyan] [dim](public)[/dim]")
+
+        pi_meta = _as_dict(local.get("pi"))
+        if pi_meta.get("prompt"):
+            tbl.add_row("prompt", f"[italic]{pi_meta['prompt']}[/italic]")
+
+        sid = r.get("session")
+        if sid:
+            color = _session_color(str(sid))
+            tbl.add_row("session", f"[{color}]{sid}[/{color}]")
+        else:
+            tbl.add_row("session", "[dim](sealed)[/dim]")
+
+        if unsealed.get("rex_block"):
+            tbl.add_row("rex", f"[dim]{unsealed['rex_block']}[/dim]")
+        if local.get("signer_identity"):
+            tbl.add_row("identity", f"{local['signer_identity']} [dim](allowed_signers)[/dim]")
+        if local.get("pi_session_file"):
+            tbl.add_row("pi log", f"[blue]{local['pi_session_file']}[/blue]")
+
         for rel in r.get("related") or []:
             rsid = short_session(str(rel.get("session") or ""))
             tbl.add_row(
                 f"via {rel['relation']}",
                 f"[dim]entry={rel['id'][:10]}[/dim]  session={rsid or 'sealed'}",
             )
+
+        tbl.add_row(
+            "record",
+            f"[dim]{r.get('ts') or '-'}  ·  entry {r['id'][:12]}  ·  "
+            f"key {_short_signer(r['signer'])}[/dim]",
+        )
 
         console.print(Panel(tbl, title=title, title_align="left", border_style="bright_black"))
 

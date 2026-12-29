@@ -84,6 +84,22 @@ def enrich_session(session_id: str) -> dict[str, Any] | None:
                     provider = obj.get("provider") or ""
                     model = obj["modelId"]
                     info["model"] = f"{provider}/{model}" if provider else model
+                elif t == "message" and "prompt" not in info:
+                    msg = obj.get("message")
+                    if isinstance(msg, dict) and msg.get("role") == "user":
+                        content = msg.get("content")
+                        text = ""
+                        if isinstance(content, str):
+                            text = content
+                        elif isinstance(content, list):
+                            text = " ".join(
+                                str(c.get("text") or "")
+                                for c in content
+                                if isinstance(c, dict) and c.get("type") == "text"
+                            )
+                        cleaned = " ".join(text.split())
+                        if cleaned:
+                            info["prompt"] = cleaned[:100] + "…" if len(cleaned) > 100 else cleaned
     return info
 
 
@@ -94,17 +110,14 @@ def enrich_entry(
     deep_enrich: bool,
     public_only: bool,
 ) -> RuntimeEnrichment | None:
+    del deep_enrich
     if public_only or not session_id or agent_type not in (None, "pi"):
         return None
-    if deep_enrich:
-        meta = enrich_session(session_id)
-        if meta:
-            local: dict[str, Any] = {"pi": meta, "pi_session_file": meta["file"]}
-            search_dirs = [str(meta["cwd"])] if meta.get("cwd") else []
-            return RuntimeEnrichment(local=local, search_dirs=search_dirs)
-    pi_log = find_pi_session_file(session_id)
-    if pi_log:
-        return RuntimeEnrichment(local={"pi_session_file": pi_log})
+    meta = enrich_session(session_id)
+    if meta:
+        local: dict[str, Any] = {"pi": meta, "pi_session_file": meta["file"]}
+        search_dirs = [str(meta["cwd"])] if meta.get("cwd") else []
+        return RuntimeEnrichment(local=local, search_dirs=search_dirs)
     return None
 
 

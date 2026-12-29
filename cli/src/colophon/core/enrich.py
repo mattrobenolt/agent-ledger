@@ -91,7 +91,7 @@ def normalize_entry(
             local.update(enrichment.local)
             runtime_search_dirs.extend(enrichment.search_dirs)
 
-    if deep_enrich and not public_only:
+    if not public_only and (deep_enrich or (not artifact_infos and runtime_search_dirs)):
         search_dirs = [*runtime_search_dirs, str(Path.cwd())]
         for module in ARTIFACT_MODULES:
             if artifact_infos.get(module.local_key) is not None:
