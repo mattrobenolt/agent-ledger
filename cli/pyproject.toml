@@ -9,7 +9,7 @@ description = "Public, blind-indexed, DSSE / in-toto v1 attribution ledger for A
 readme = "README.md"
 requires-python = ">=3.14"
 authors = [{ name = "Matt Robenolt", email = "m@robenolt.com" }]
-dependencies = ["click>=8.5.1", "pydantic>=2.14.4", "pyrage>=1.4.0", "rich>=15.0.0"]
+dependencies = ["click>=8", "pydantic>=2", "pyrage>=1.4", "rich>=14"]
 
 [project.scripts]
 colo = "colophon.cli:main"
