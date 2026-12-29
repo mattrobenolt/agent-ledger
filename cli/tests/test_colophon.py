@@ -977,6 +977,7 @@ def test_watch_tree_cache_and_git_conflict_rebase_cherry_pick(
     (harness.repo_dir / "base.txt").write_text("v1\n", encoding="utf-8")
     harness.run(["git", "add", "base.txt"], agent=False)
     harness.run(["git", "commit", "-m", "base"], agent=False)
+    base_sha = harness.run(["git", "rev-parse", "HEAD"], agent=False).stdout.strip()
 
     harness.run(["git", "checkout", "-b", "side"], agent=False)
     (harness.repo_dir / "pick.txt").write_text("picked\n", encoding="utf-8")
@@ -989,10 +990,23 @@ def test_watch_tree_cache_and_git_conflict_rebase_cherry_pick(
     picked_sha = harness.run(["git", "rev-parse", "HEAD"], agent=False).stdout.strip()
     who_pick = json.loads(harness.run(["colo", "who", picked_sha, "--json"], agent=False).stdout)
     assert len(who_pick) >= 1
-    assert any(r["relation"] == "cherry_picked_from" for r in who_pick[0].get("related", []))
+    assert any(
+        r["type"] == "cherry_picked_from" for entry in who_pick for r in entry.get("relations", [])
+    )
+
+    # 3b. Fast-forward `git merge` does NOT re-attest existing commits.
+    harness.run(["git", "checkout", "-b", "ff-branch"], agent=False)
+    (harness.repo_dir / "human_ff.txt").write_text("human\n", encoding="utf-8")
+    harness.run(["git", "add", "human_ff.txt"], agent=False)
+    harness.run(["git", "commit", "-m", "human commit on branch"], agent=False)
+    ff_sha = harness.run(["git", "rev-parse", "HEAD"], agent=False).stdout.strip()
+    harness.run(["git", "checkout", "main"], agent=False)
+    harness.run(["git", "merge", "--ff-only", "ff-branch"], agent=True)
+    who_ff = harness.run(["colo", "who", ff_sha, "--json"], agent=False, check=False)
+    assert who_ff.returncode == 1
 
     # 4. Real conflict-paused `git rebase --continue` records rebased commit.
-    harness.run(["git", "checkout", "-b", "conflict-feat", "HEAD~1"], agent=False)
+    harness.run(["git", "checkout", "-b", "conflict-feat", base_sha], agent=False)
     (harness.repo_dir / "base.txt").write_text("agent version\n", encoding="utf-8")
     harness.run(["git", "add", "base.txt"], agent=True)
     harness.run(["git", "commit", "-m", "agent edits base"], agent=True)

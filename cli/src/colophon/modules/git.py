@@ -268,7 +268,19 @@ def _record_post_git(
         _record_commit(ctx, real_git, new_head, cwd=cwd, git_dir=git_dir, relation=rel)
         return
 
-    if subcommand in ("cherry-pick", "revert", "merge", "am"):
+    if subcommand == "merge":
+        # Only attest true merge commits (2+ parents); fast-forward merges pull existing commits.
+        parents_line = (
+            git_output(
+                real_git, ["rev-list", "--parents", "-n", "1", new_head], cwd=cwd, git_dir=git_dir
+            )
+            or ""
+        )
+        if len(parents_line.split()) >= 3:
+            _record_commit(ctx, real_git, new_head, cwd=cwd, git_dir=git_dir)
+        return
+
+    if subcommand in ("cherry-pick", "revert", "am"):
         base_ref = (
             git_output(real_git, ["rev-parse", "ORIG_HEAD"], cwd=cwd, git_dir=git_dir)
             if "--continue" in sub_args

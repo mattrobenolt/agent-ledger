@@ -226,11 +226,12 @@ def _load_identities(key_path: Path) -> list[pyrage.ssh.Identity | pyrage.x25519
 
 
 def seal_json(data: dict[str, Any], *, recipients: list[str]) -> str:
-    """Encrypt a JSON object to one or more SSH or X25519 public keys."""
+    """Encrypt a JSON object to one or more SSH, X25519, or post-quantum age1pq1 public keys."""
     if not recipients:
         raise ValueError("at least one recipient public key is required")
     raw = json.dumps(data, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    if _PYRAGE is not None:
+    needs_cli = any(r.strip().startswith("age1pq1") for r in recipients)
+    if _PYRAGE is not None and not needs_cli:
         parsed = [_parse_recipient(r) for r in recipients]
         ct = _PYRAGE.encrypt(raw, parsed)
     else:
@@ -268,18 +269,17 @@ def unseal_json(encoded: str, *, identity: Path | None = None) -> dict[str, Any]
     for key_path in candidates:
         if _PYRAGE is not None:
             identities = _load_identities(key_path)
-            if not identities:
-                continue
-            try:
-                pt = _PYRAGE.decrypt(ct, identities)
-            except Exception:
-                pt = None
-            if pt is not None:
-                break
-        else:
-            pt = _unseal_with_cli(ct, key_path)
-            if pt is not None:
-                break
+            if identities:
+                try:
+                    pt = _PYRAGE.decrypt(ct, identities)
+                except Exception:
+                    pt = None
+                if pt is not None:
+                    break
+        # Fallback to `age` CLI (supports post-quantum AGE-SECRET-KEY-PQ-1 and Nix builds).
+        pt = _unseal_with_cli(ct, key_path)
+        if pt is not None:
+            break
 
     if pt is None:
         return None
