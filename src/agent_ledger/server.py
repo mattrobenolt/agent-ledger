@@ -1,4 +1,4 @@
-"""Local reference HTTP server implementing the Rekor-shaped Agent Ledger v1 API."""
+"""Local reference HTTP server implementing the opaque Rekor-shaped Agent Ledger v1 API."""
 
 from __future__ import annotations
 
@@ -25,11 +25,7 @@ CREATE TABLE IF NOT EXISTS entries (
     id            TEXT PRIMARY KEY,
     primary_hash  TEXT NOT NULL,
     alias_of      TEXT,
-    kind          TEXT NOT NULL,
-    principal     TEXT NOT NULL,
-    agent         TEXT NOT NULL,
-    agent_name    TEXT,
-    model         TEXT,
+    signer        TEXT NOT NULL,
     session_id    TEXT NOT NULL,
     ts            TEXT NOT NULL,
     envelope_json TEXT NOT NULL,
@@ -41,11 +37,9 @@ CREATE TABLE IF NOT EXISTS key_index (
     PRIMARY KEY (lookup_hash, entry_id)
 );
 CREATE INDEX IF NOT EXISTS idx_srv_session ON entries(session_id, ts DESC);
-CREATE INDEX IF NOT EXISTS idx_srv_principal ON entries(principal, ts DESC);
+CREATE INDEX IF NOT EXISTS idx_srv_signer ON entries(signer, ts DESC);
 CREATE INDEX IF NOT EXISTS idx_srv_ts ON entries(ts DESC);
 """
-
-_ENTRY_SELECT = "SELECT id, envelope_json, ingested_at FROM entries"
 
 
 def _row_to_item(row: sqlite3.Row) -> dict[str, Any]:
@@ -54,6 +48,14 @@ def _row_to_item(row: sqlite3.Row) -> dict[str, Any]:
         "envelope": json.loads(row["envelope_json"]),
         "ingestedAt": row["ingested_at"],
     }
+
+
+def _signer_fp(env: dict[str, Any]) -> str:
+    for sig in env.get("signatures") or []:
+        keyid = sig.get("keyid") if isinstance(sig, dict) else None
+        if isinstance(keyid, str) and keyid.strip():
+            return ssh_pubkey_fingerprint(keyid)
+    return "unknown"
 
 
 class PublicLedgerStore:
@@ -72,7 +74,7 @@ class PublicLedgerStore:
             return False, "expected DSSE envelope with application/vnd.in-toto+json"
         try:
             stmt = decode_statement(env)
-        except KeyError, TypeError, ValueError:
+        except Exception:
             return False, "invalid base64/JSON payload"
 
         if stmt.get("_type") != IN_TOTO_STATEMENT_TYPE:
@@ -90,23 +92,12 @@ class PublicLedgerStore:
             hashes.append(h)
 
         pred = stmt.get("predicate") or {}
-        actor = pred.get("actor") or {}
-        principal = str(actor.get("principal") or "")
-        if not principal or not actor.get("agent") or not actor.get("session"):
-            return False, "missing predicate.actor fields"
+        session_id = str(pred.get("session") or (pred.get("actor") or {}).get("session") or "")
+        if not session_id:
+            return False, "missing predicate.session"
 
         if not verify_dsse(env):
             return False, "invalid DSSE signature"
-
-        if principal.startswith("ssh:"):
-            sigs = env.get("signatures") or []
-            matched = any(
-                isinstance(s.get("keyid"), str)
-                and principal[4:] == ssh_pubkey_fingerprint(s["keyid"])
-                for s in sigs
-            )
-            if not matched:
-                return False, "pubkey fingerprint mismatch"
 
         eid = entry_id(env)
         ingested_at = utc_now()
@@ -114,20 +105,15 @@ class PublicLedgerStore:
             self.conn.execute(
                 """
                 INSERT OR IGNORE INTO entries (
-                    id, primary_hash, alias_of, kind, principal, agent, agent_name,
-                    model, session_id, ts, envelope_json, ingested_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    id, primary_hash, alias_of, signer, session_id, ts, envelope_json, ingested_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     eid,
                     hashes[0],
                     pred.get("aliasOf"),
-                    str(pred.get("kind") or "unknown"),
-                    principal,
-                    str(actor["agent"]),
-                    actor.get("name"),
-                    actor.get("model"),
-                    str(actor["session"]),
+                    _signer_fp(env),
+                    session_id,
                     str(pred.get("ts") or ingested_at),
                     json.dumps(env, sort_keys=True),
                     ingested_at,
@@ -142,12 +128,10 @@ class PublicLedgerStore:
 
     def get_entry(self, eid: str) -> dict[str, Any] | None:
         row = self.conn.execute(
-            f"{_ENTRY_SELECT} WHERE id = ? LIMIT 1",
+            "SELECT id, envelope_json, ingested_at FROM entries WHERE id = ? LIMIT 1",
             (eid,),
         ).fetchone()
-        if not row:
-            return None
-        return _row_to_item(row)
+        return _row_to_item(row) if row else None
 
     def lookup(self, h: str) -> list[dict[str, Any]]:
         if not is_hash64(h):
@@ -184,35 +168,21 @@ class PublicLedgerStore:
         self,
         *,
         session: str | None = None,
-        principal: str | None = None,
-        name: str | None = None,
-        kind: str | None = None,
+        signer: str | None = None,
         limit: int = 50,
     ) -> list[dict[str, Any]]:
         clauses: list[str] = []
         params: list[Any] = []
-        # Clauses are fixed strings; user values are bound as parameters.
         if session:
             clauses.append("(session_id = ? OR session_id LIKE ?)")
             params.extend([session, session + "%"])
-        if principal:
-            clauses.append("principal = ?")
-            params.append(principal)
-        if name:
-            clauses.append("agent_name = ?")
-            params.append(name)
-        if kind:
-            clauses.append("kind = ?")
-            params.append(kind)
+        if signer:
+            clauses.append("signer = ?")
+            params.append(signer)
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         params.append(min(limit, 200))
         rows = self.conn.execute(
-            f"""
-            {_ENTRY_SELECT}
-            {where}
-            ORDER BY ts DESC
-            LIMIT ?
-            """,
+            f"SELECT id, envelope_json, ingested_at FROM entries {where} ORDER BY ts DESC LIMIT ?",  # noqa: S608
             params,
         ).fetchall()
         return [_row_to_item(r) for r in rows]
@@ -242,7 +212,7 @@ def make_server(
             qs = parse_qs(parsed.query)
 
             if path.startswith("/api/v1/log/entries/"):
-                eid = unquote(path[len("/api/v1/log/entries/") :]).lower()
+                eid = unquote(path.removeprefix("/api/v1/log/entries/")).lower()
                 item = store.get_entry(eid)
                 if not item:
                     self._send_json({"error": "not found"}, 404)
@@ -252,8 +222,7 @@ def make_server(
 
             if path == "/api/v1/log/recent":
                 limit = min(int(qs.get("limit", ["50"])[0]), 200)
-                kind = qs.get("kind", [None])[0]
-                self._send_json({"entries": store.query_index(kind=kind, limit=limit)})
+                self._send_json({"entries": store.query_index(limit=limit)})
                 return
 
             self._send_json({"error": "not found"}, 404)
@@ -264,11 +233,14 @@ def make_server(
             body = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
 
             if parsed.path == "/api/v1/log/entries":
-                raw_entries = body.get("entries") if isinstance(body, dict) else None
-                entries = raw_entries if isinstance(raw_entries, list) else [body]
+                raw_entries = (
+                    body["entries"]
+                    if isinstance(body, dict) and isinstance(body.get("entries"), list)
+                    else [body]
+                )
                 accepted: list[str] = []
                 rejected: list[dict[str, Any]] = []
-                for env in entries:
+                for env in raw_entries:
                     ok, msg = store.ingest(env)
                     if ok:
                         accepted.append(msg)
@@ -294,9 +266,7 @@ def make_server(
 
                 items = store.query_index(
                     session=body.get("session"),
-                    principal=body.get("principal"),
-                    name=body.get("name"),
-                    kind=body.get("kind"),
+                    signer=body.get("signer"),
                     limit=int(body.get("limit", 50)),
                 )
                 self._send_json({"entries": items})

@@ -19,10 +19,10 @@ function makeTempKey(keyType) {
 }
 
 for (const keyType of ["ed25519", "rsa"]) {
-  test(`verifies DSSE + in-toto v1 envelope signed by OpenSSH (${keyType})`, async () => {
+  test(`verifies opaque DSSE + in-toto v1 envelope signed by OpenSSH (${keyType})`, async () => {
     const { dir, keyPath, pubkey } = makeTempKey(keyType);
     try {
-      const fp = await sshPubkeyFingerprint(pubkey);
+      const expectedFp = await sshPubkeyFingerprint(pubkey);
       const statement = {
         _type: IN_TOTO_STATEMENT_TYPE,
         subject: [
@@ -30,14 +30,7 @@ for (const keyType of ["ed25519", "rsa"]) {
         ],
         predicateType: "https://agent-ledger.dev/provenance/v1",
         predicate: {
-          kind: "linear.comment",
-          actor: {
-            principal: `ssh:${fp}`,
-            agent: "pi",
-            name: "steve",
-            model: "gemini-4-neon",
-            session: "01a2bed0-17d6-73af-a989-4ce2a8ed5504",
-          },
+          session: "01a2bed0-17d6-73af-a989-4ce2a8ed5504",
           ts: "2026-12-28T23:10:00Z",
         },
       };
@@ -61,20 +54,16 @@ for (const keyType of ["ed25519", "rsa"]) {
 
       const res = await validateAndVerifyDsse(envelope);
       assert.equal(res.ok, true, `${keyType} DSSE envelope should verify: ${res.ok ? "" : res.error}`);
+      assert.equal(res.signer, expectedFp);
 
-      // Cross-check Python signer -> Worker WebCrypto verifier byte-for-byte!
+      // Cross-check Python signer -> Worker WebCrypto verifier byte-for-byte
       const pyScript = `
-import json, sys
+import json
 from pathlib import Path
 from agent_ledger.spec import build_statement
 from agent_ledger.signing import sign_statement
 stmt = build_statement(
     subject_uri="linear:issue:ENG-42",
-    kind="linear.issue",
-    principal=${JSON.stringify(`ssh:${fp}`)},
-    agent="pi",
-    agent_name="darrel",
-    model="gemini-4-neon",
     session_id="01a2bed0-17d6-73af-a989-4ce2a8ed5504",
     ts="2026-12-28T23:15:00Z",
 )
@@ -88,6 +77,7 @@ print(json.dumps(env))
       const pyEnv = JSON.parse(pyOut);
       const pyRes = await validateAndVerifyDsse(pyEnv);
       assert.equal(pyRes.ok, true, `Python-signed (${keyType}) DSSE envelope must verify in Worker WebCrypto`);
+      assert.equal(pyRes.signer, expectedFp);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

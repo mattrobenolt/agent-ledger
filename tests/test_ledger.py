@@ -1,4 +1,4 @@
-"""End-to-end tests for agent-ledger shims, SQLite store, and CLI."""
+"""End-to-end tests for agent-ledger shims, opaque DSSE cache/outbox, and CLI."""
 
 from __future__ import annotations
 
@@ -18,7 +18,6 @@ import pytest
 from agent_ledger.server import make_server
 from agent_ledger.signing import read_pubkey_line, ssh_pubkey_fingerprint
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
 SESSION_ID = "01a2bed0-17d6-73af-a989-4ce2a8ed5504"
 
 
@@ -61,7 +60,6 @@ elif args[:2] == ["pr", "merge"]:
 elif args[:2] == ["pr", "view"]:
     print(json.dumps({{
         "url": "https://github.com/acme/widgets/pull/99",
-        "title": "Add feature",
         "mergeCommit": {{"oid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}},
     }}))
 """
@@ -75,6 +73,8 @@ class Harness:
     db_path: Path
     repo_dir: Path
     gh_log: Path
+    key_path: Path
+    signer_fp: str
 
     def env(self, *, agent: bool = True, extra: dict[str, str] | None = None) -> dict[str, str]:
         env = dict(os.environ)
@@ -84,6 +84,7 @@ class Harness:
         env["PATH"] = f"{self.shim_dir}:{self.fake_bin}:{env.get('PATH', '')}"
         env["AGENT_LEDGER_DB"] = str(self.db_path)
         env["AGENT_LEDGER_REMOTE"] = "off"
+        env["AGENT_LEDGER_SIGNING_KEY"] = str(self.key_path)
         env["AGENT_LEDGER_DEBUG"] = "1"
         if agent:
             env.update(
@@ -127,6 +128,13 @@ def harness(tmp_path: Path) -> Harness:
     repo_dir.mkdir()
     gh_log = tmp_path / "fake_gh_log.json"
 
+    key_path = tmp_path / "id_ed25519"
+    subprocess.run(
+        ["ssh-keygen", "-t", "ed25519", "-N", "", "-f", str(key_path), "-q"],
+        check=True,
+    )
+    signer_fp = ssh_pubkey_fingerprint(read_pubkey_line(key_path))
+
     res = subprocess.run(
         [sys.executable, "-m", "agent_ledger.cli", "install", "--bin-dir", str(shim_dir)],
         capture_output=True,
@@ -144,14 +152,14 @@ def harness(tmp_path: Path) -> Harness:
         db_path=tmp_path / "ledger.db",
         repo_dir=repo_dir,
         gh_log=gh_log,
+        key_path=key_path,
+        signer_fp=signer_fp,
     )
-    for cmd in (
-        ["git", "init", "-b", "main"],
-        ["git", "config", "user.name", "Matt"],
-        ["git", "config", "user.email", "matt@example.com"],
-        ["git", "remote", "add", "origin", "git@github.com:acme/widgets.git"],
-    ):
-        h.run(cmd, agent=False)
+    h.run(["git", "init", "-b", "main"], agent=False)
+    h.run(["git", "config", "user.name", "Matt"], agent=False)
+    h.run(["git", "config", "user.email", "matt@example.com"], agent=False)
+    h.run(["git", "config", "commit.gpgsign", "false"], agent=False)
+    h.run(["git", "remote", "add", "origin", "git@github.com:acme/widgets.git"], agent=False)
     return h
 
 
@@ -165,44 +173,58 @@ def test_human_commit_is_not_recorded(harness: Harness) -> None:
     assert json.loads(res.stdout) == []
 
 
-def test_agent_commit_amend_and_blame(harness: Harness) -> None:
+def test_agent_commit_amend_blame_and_local_enrichment(harness: Harness) -> None:
     (harness.repo_dir / "app.txt").write_text("line 1 from human\n", encoding="utf-8")
     harness.run(["git", "add", "app.txt"], agent=False)
     harness.run(["git", "commit", "-m", "human base"], agent=False)
 
-    # Agent commit via git -C from outside the repo.
+    # Local pi session file resolved client-side from opaque session GUID alone.
+    pi_dir = harness.root / "pi_sessions" / "--demo--"
+    pi_dir.mkdir(parents=True)
+    pi_log = pi_dir / f"2026-12-29T00-00-00Z_{SESSION_ID}.jsonl"
+    pi_log.write_text("{}\n", encoding="utf-8")
+
     (harness.repo_dir / "app.txt").write_text(
         "line 1 from human\nline 2 from steve\n", encoding="utf-8"
     )
-    harness.run(
-        ["git", "-C", str(harness.repo_dir), "add", "app.txt"], cwd=harness.root, agent=True
-    )
+    harness.run(["git", "-C", str(harness.repo_dir), "add", "app.txt"], cwd=harness.root)
     harness.run(
         ["git", "-C", str(harness.repo_dir), "commit", "-m", "agent adds line 2"],
         cwd=harness.root,
-        agent=True,
     )
 
     sha1 = harness.run(["git", "rev-parse", "HEAD"], agent=False).stdout.strip()
-    who1 = json.loads(harness.run(["agent-ledger", "who", sha1, "--json"]).stdout)
+    who1 = json.loads(
+        harness.run(
+            ["agent-ledger", "who", sha1, "--include-envelope", "--json"],
+            extra={"PI_SESSIONS_DIR": str(harness.root / "pi_sessions")},
+        ).stdout
+    )
     assert len(who1) == 1
-    assert who1[0]["repo"] == "acme/widgets"
-    assert who1[0]["agent_name"] == "steve"
-    assert who1[0]["session_id"] == SESSION_ID
+    assert who1[0]["verified"] is True
+    assert who1[0]["signer"] == harness.signer_fp
+    assert who1[0]["session"] == SESSION_ID
+    assert who1[0]["local"]["git"]["repo"] == "acme/widgets"
+    assert who1[0]["local"]["git"]["subject"] == "agent adds line 2"
+    assert who1[0]["local"]["pi_session_file"] == str(pi_log)
 
-    # Amend resolves back to the original session via alias.
-    harness.run(["git", "commit", "--amend", "-m", "agent adds line 2 (amended)"], agent=True)
+    # Confirm the signed DSSE payload leaks zero human/repo/agent names.
+    env_dump = json.dumps(who1[0]["envelope"])
+    for forbidden in ("acme/widgets", "steve", "mattrobenolt", "gemini-4-neon"):
+        assert forbidden not in env_dump
+
+    harness.run(["git", "commit", "--amend", "-m", "agent adds line 2 (amended)"])
     sha2 = harness.run(["git", "rev-parse", "HEAD"], agent=False).stdout.strip()
     assert sha1 != sha2
 
     who2 = json.loads(harness.run(["agent-ledger", "who", sha2, "--json"]).stdout)
-    assert len(who2) == 1
-    assert who2[0]["agent_name"] == "steve"
+    assert len(who2) >= 1
+    assert who2[0]["session"] == SESSION_ID
 
     blame = json.loads(harness.run(["agent-ledger", "blame", "app.txt", "--json"]).stdout)
     assert len(blame) == 2
     assert blame[0]["agent"] is None
-    assert blame[1]["agent"]["agent_name"] == "steve"
+    assert blame[1]["agent"]["session"] == SESSION_ID
 
 
 def test_rebase_preserves_attribution_via_patch_id(harness: Harness) -> None:
@@ -221,7 +243,6 @@ def test_rebase_preserves_attribution_via_patch_id(harness: Harness) -> None:
     harness.run(["git", "add", "main2.txt"], agent=False)
     harness.run(["git", "commit", "-m", "main advance"], agent=False)
 
-    # Human rebases feat onto main outside an agent session: SHA changes, patch-id matches.
     harness.run(["git", "checkout", "feat"], agent=False)
     harness.run(["git", "rebase", "main"], agent=False)
     rebased_sha = harness.run(["git", "rev-parse", "HEAD"], agent=False).stdout.strip()
@@ -229,8 +250,8 @@ def test_rebase_preserves_attribution_via_patch_id(harness: Harness) -> None:
 
     who = json.loads(harness.run(["agent-ledger", "who", rebased_sha, "--json"]).stdout)
     assert len(who) == 1
-    assert who[0]["agent_name"] == "steve"
-    assert who[0]["resolved_via"] == "patch_id"
+    assert who[0]["session"] == SESSION_ID
+    assert who[0]["verified"] is True
 
 
 def test_gh_issue_pr_comment_injection_and_lookup(harness: Harness) -> None:
@@ -248,8 +269,8 @@ def test_gh_issue_pr_comment_injection_and_lookup(harness: Harness) -> None:
 
     by_ref = json.loads(harness.run(["agent-ledger", "who", "acme/widgets#42", "--json"]).stdout)
     assert len(by_ref) == 1
-    assert by_ref[0]["kind"] == "issue"
-    assert by_ref[0]["title"] == "Fix flaky test"
+    assert by_ref[0]["session"] == SESSION_ID
+    assert by_ref[0]["verified"] is True
 
     by_url = json.loads(
         harness.run(
@@ -258,7 +279,6 @@ def test_gh_issue_pr_comment_injection_and_lookup(harness: Harness) -> None:
     )
     assert len(by_url) == 1
 
-    # --body-file reads the caller's file but leaves it untouched.
     body_file = harness.root / "pr_body.md"
     body_file.write_text("PR description", encoding="utf-8")
     res_pr = harness.run(["gh", "pr", "create", "-t", "Add feature", "-F", str(body_file)])
@@ -272,10 +292,8 @@ def test_gh_issue_pr_comment_injection_and_lookup(harness: Harness) -> None:
     assert "#issuecomment-123456" in res_c.stdout
 
     sess = json.loads(harness.run(["agent-ledger", "session", "01a2bed0", "--json"]).stdout)
-    assert len(sess["artifacts"]) == 3
-    assert {a["kind"] for a in sess["artifacts"]} == {"issue", "pr", "comment"}
+    assert len(sess["entries"]) == 3
 
-    # Failed gh preserves exit code; read-only gh passes through.
     res_fail = harness.run(
         ["gh", "issue", "create", "--title", "Nope", "--body", "Nope"],
         extra={"FAKE_GH_FAIL": "1"},
@@ -288,77 +306,48 @@ def test_gh_issue_pr_comment_injection_and_lookup(harness: Harness) -> None:
 
 
 def test_multi_machine_dsse_sync_and_remote_lookup(harness: Harness) -> None:
-    key_path = harness.root / "id_ed25519"
-    subprocess.run(
-        ["ssh-keygen", "-t", "ed25519", "-N", "", "-f", str(key_path), "-q"],
-        check=True,
-    )
-    pubkey = read_pubkey_line(key_path)
-    principal = f"ssh:{ssh_pubkey_fingerprint(pubkey)}"
-
-    srv_db = harness.root / "public_server.db"
-    httpd, store = make_server("127.0.0.1", 0, srv_db)
-    port = httpd.server_address[1]
-    remote_url = f"http://127.0.0.1:{port}"
-    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
-    thread.start()
+    httpd, store = make_server("127.0.0.1", 0, harness.root / "public_server.db")
+    remote_url = f"http://127.0.0.1:{httpd.server_address[1]}"
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
 
     try:
-        # Machine A commits code and attests a tool-agnostic Linear comment.
         (harness.repo_dir / "code.py").write_text("print('hello from steve')\n", encoding="utf-8")
         harness.run(["git", "add", "code.py"], agent=True)
         harness.run(["git", "commit", "-m", "steve writes code"], agent=True)
         commit_sha = harness.run(["git", "rev-parse", "HEAD"], agent=False).stdout.strip()
 
-        harness.run(
-            [
-                "agent-ledger",
-                "attest",
-                "linear:comment:lin-999",
-                "--kind",
-                "linear.comment",
-                "--title",
-                "Triaged",
-            ],
-            agent=True,
-        )
+        harness.run(["agent-ledger", "attest", "linear:comment:lin-999"], agent=True)
 
         sync_res = harness.run(
-            [
-                "agent-ledger",
-                "sync",
-                "--remote",
-                remote_url,
-                "--signing-key",
-                str(key_path),
-                "--principal",
-                principal,
-                "--json",
-            ],
+            ["agent-ledger", "sync", "--remote", remote_url, "--json"],
             agent=False,
         )
         assert json.loads(sync_res.stdout) == {"synced": 2, "failed": 0}
 
-        # Machine B has an empty local DB and resolves via the public ledger.
         machine_b_db = harness.root / "machine_b.db"
         who_lin = json.loads(
             harness.run(
-                [
-                    "agent-ledger",
-                    "who",
-                    "linear:comment:lin-999",
-                    "--remote",
-                    remote_url,
-                    "--json",
-                ],
+                ["agent-ledger", "who", "linear:comment:lin-999", "--remote", remote_url, "--json"],
                 agent=False,
                 extra={"AGENT_LEDGER_DB": str(machine_b_db)},
             ).stdout
         )
         assert len(who_lin) == 1
-        assert who_lin[0]["agent_name"] == "steve"
-        assert who_lin[0]["kind"] == "linear.comment"
-        assert who_lin[0]["verified"]
+        assert who_lin[0]["source"] == "remote"
+        assert who_lin[0]["session"] == SESSION_ID
+        assert who_lin[0]["signer"] == harness.signer_fp
+        assert who_lin[0]["verified"] is True
+
+        # Second lookup on Machine B hits local cache with the exact same schema.
+        who_cached = json.loads(
+            harness.run(
+                ["agent-ledger", "who", "linear:comment:lin-999", "--remote", remote_url, "--json"],
+                agent=False,
+                extra={"AGENT_LEDGER_DB": str(machine_b_db)},
+            ).stdout
+        )
+        assert who_cached[0]["source"] == "cache"
+        assert who_cached[0]["id"] == who_lin[0]["id"]
 
         blame_b = json.loads(
             harness.run(
@@ -369,10 +358,9 @@ def test_multi_machine_dsse_sync_and_remote_lookup(harness: Harness) -> None:
         )
         assert len(blame_b) == 1
         assert blame_b[0]["sha"] == commit_sha
-        assert blame_b[0]["agent"]["agent_name"] == "steve"
-        assert blame_b[0]["agent"]["verified"]
+        assert blame_b[0]["agent"]["session"] == SESSION_ID
+        assert blame_b[0]["agent"]["verified"] is True
 
-        # Remote session lookup + offline verify from empty DB
         remote_sess = json.loads(
             harness.run(
                 ["agent-ledger", "session", "01a2bed0", "--remote", remote_url, "--json"],
@@ -380,19 +368,18 @@ def test_multi_machine_dsse_sync_and_remote_lookup(harness: Harness) -> None:
                 extra={"AGENT_LEDGER_DB": str(machine_b_db)},
             ).stdout
         )
-        assert len(remote_sess["artifacts"]) == 2
+        assert len(remote_sess["entries"]) == 2
 
-        entry_id_to_verify = who_lin[0]["entry_id"]
         verify_out = json.loads(
             harness.run(
-                ["agent-ledger", "verify", entry_id_to_verify, "--remote", remote_url, "--json"],
+                ["agent-ledger", "verify", who_lin[0]["id"], "--remote", remote_url, "--json"],
                 agent=False,
                 extra={"AGENT_LEDGER_DB": str(machine_b_db)},
             ).stdout
         )
         assert verify_out["ok"] is True
         assert verify_out["sig_ok"] is True
-        assert verify_out["principal_ok"] is True
+        assert verify_out["signer"] == harness.signer_fp
     finally:
         httpd.shutdown()
         httpd.server_close()
@@ -400,13 +387,6 @@ def test_multi_machine_dsse_sync_and_remote_lookup(harness: Harness) -> None:
 
 
 def test_gh_pr_squash_merge_bridges_commit_to_pr(harness: Harness) -> None:
-    key_path = harness.root / "id_ed25519"
-    subprocess.run(
-        ["ssh-keygen", "-t", "ed25519", "-N", "", "-f", str(key_path), "-q"],
-        check=True,
-    )
-    principal = f"ssh:{ssh_pubkey_fingerprint(read_pubkey_line(key_path))}"
-
     httpd, store = make_server("127.0.0.1", 0, harness.root / "merge_server.db")
     remote_url = f"http://127.0.0.1:{httpd.server_address[1]}"
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
@@ -414,21 +394,8 @@ def test_gh_pr_squash_merge_bridges_commit_to_pr(harness: Harness) -> None:
     try:
         harness.run(["gh", "pr", "create", "-t", "Add feature", "-b", "Desc"], agent=True)
         harness.run(["gh", "pr", "merge", "99", "--squash"], agent=True)
-        harness.run(
-            [
-                "agent-ledger",
-                "sync",
-                "--remote",
-                remote_url,
-                "--signing-key",
-                str(key_path),
-                "--principal",
-                principal,
-            ],
-            agent=False,
-        )
+        harness.run(["agent-ledger", "sync", "--remote", remote_url], agent=False)
 
-        # Fresh machine looks up the GitHub squash merge commit SHA -> resolves via public ledger
         squash_sha = "a" * 40
         machine_b_db = harness.root / "machine_b_merge.db"
         who = json.loads(
@@ -439,7 +406,7 @@ def test_gh_pr_squash_merge_bridges_commit_to_pr(harness: Harness) -> None:
             ).stdout
         )
         assert len(who) >= 1
-        assert who[0]["agent_name"] == "steve"
+        assert who[0]["session"] == SESSION_ID
         assert who[0]["verified"] is True
     finally:
         httpd.shutdown()
@@ -448,42 +415,25 @@ def test_gh_pr_squash_merge_bridges_commit_to_pr(harness: Harness) -> None:
 
 
 def test_background_auto_sync_and_parallel_agents(harness: Harness) -> None:
-    key_path = harness.root / "id_ed25519"
-    subprocess.run(
-        ["ssh-keygen", "-t", "ed25519", "-N", "", "-f", str(key_path), "-q"],
-        check=True,
-    )
-    principal = f"ssh:{ssh_pubkey_fingerprint(read_pubkey_line(key_path))}"
-
     httpd, store = make_server("127.0.0.1", 0, harness.root / "parallel_server.db")
     remote_url = f"http://127.0.0.1:{httpd.server_address[1]}"
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
 
     try:
-        # 8 parallel agent processes attesting simultaneously with background auto-sync enabled
+
         def _worker(idx: int) -> None:
             harness.run(
-                [
-                    "agent-ledger",
-                    "attest",
-                    f"linear:comment:parallel-{idx}",
-                    "--kind",
-                    "linear.comment",
-                ],
+                ["agent-ledger", "attest", f"linear:comment:parallel-{idx}"],
                 agent=True,
                 extra={
                     "PI_SESSION_ID": f"sess-parallel-{idx:02d}",
-                    "AGENT_NAME": f"worker-{idx}",
                     "AGENT_LEDGER_REMOTE": remote_url,
-                    "AGENT_LEDGER_SIGNING_KEY": str(key_path),
-                    "AGENT_LEDGER_PRINCIPAL": principal,
                 },
             )
 
         with ThreadPoolExecutor(max_workers=8) as pool:
             list(pool.map(_worker, range(8)))
 
-        # Wait up to 5s for background syncs to finish landing all 8 entries
         machine_b_db = harness.root / "machine_b_parallel.db"
         deadline = time.monotonic() + 5.0
         found = 0

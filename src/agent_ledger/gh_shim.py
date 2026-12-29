@@ -1,4 +1,4 @@
-"""gh shim: transparently injects attribution comments and records PRs/issues/comments."""
+"""gh shim: injects hidden attribution comments and records DSSE attestations."""
 
 from __future__ import annotations
 
@@ -11,9 +11,8 @@ import tempfile
 from pathlib import Path
 
 from .context import AgentContext, detect_context
-from .db import LedgerDB
+from .record import record_attestation
 from .spec import git_commit_uri, github_subject_uri
-from .sync import spawn_background_sync
 from .util import debug, find_real_binary, parse_github_url
 
 TRACKED_PAIRS = frozenset(
@@ -29,13 +28,11 @@ TRACKED_PAIRS = frozenset(
 
 
 def parse_gh_command(argv: list[str]) -> tuple[str | None, str | None]:
-    """Return the first two positional words (e.g. ('pr', 'create'))."""
     words: list[str] = []
     i = 0
     while i < len(argv) and len(words) < 2:
         arg = argv[i]
         if arg.startswith("-"):
-            # Skip known global flags that take an argument
             if arg in ("-R", "--repo") and i + 1 < len(argv):
                 i += 2
                 continue
@@ -81,7 +78,6 @@ def _write_temp_body(src: str, marker: str) -> str:
 
 
 def inject_attribution_comment(argv: list[str], ctx: AgentContext) -> tuple[list[str], list[str]]:
-    """Inject an attribution comment into --body/-b or --body-file/-F."""
     if os.environ.get("AGENT_LEDGER_INJECT_COMMENT", "1") == "0":
         return list(argv), []
 
@@ -116,7 +112,6 @@ def inject_attribution_comment(argv: list[str], ctx: AgentContext) -> tuple[list
 def _record_pr_merge(real_gh: str, args: list[str], ctx: AgentContext) -> None:
     """Link a GitHub squash/merge commit SHA back to the merged PR."""
     repo_flag = extract_flag_value(args, "--repo", "-R")
-    # Positional arg after `pr merge` (optional PR number/URL/branch)
     positionals: list[str] = []
     i = 0
     while i < len(args):
@@ -134,7 +129,7 @@ def _record_pr_merge(real_gh: str, args: list[str], ctx: AgentContext) -> None:
         cmd.append(pr_ref)
     if repo_flag:
         cmd.extend(["-R", repo_flag])
-    cmd.extend(["--json", "url,mergeCommit,title"])
+    cmd.extend(["--json", "url,mergeCommit"])
 
     res = subprocess.run(
         cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=10
@@ -149,18 +144,11 @@ def _record_pr_merge(real_gh: str, args: list[str], ctx: AgentContext) -> None:
         return
 
     pr_uri = github_subject_uri("pr", parsed["repo"], parsed["external_id"])
-    with LedgerDB() as db:
-        db.record_artifact(
-            ctx,
-            kind="commit",
-            repo=parsed["repo"],
-            external_id=merge_sha,
-            subject_uri=git_commit_uri(merge_sha),
-            url=url,
-            title=data.get("title"),
-            alias_of_uri=pr_uri,
-            metadata={"via": "gh pr merge"},
-        )
+    record_attestation(
+        ctx,
+        subject_uri=git_commit_uri(merge_sha),
+        alias_of_uri=pr_uri,
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -182,7 +170,6 @@ def main(argv: list[str] | None = None) -> int:
         if proc.returncode == 0:
             try:
                 _record_pr_merge(real_gh, args, ctx)
-                spawn_background_sync()
             except Exception as exc:
                 debug(f"gh pr merge record failed: {exc}")
         return proc.returncode
@@ -195,7 +182,6 @@ def main(argv: list[str] | None = None) -> int:
             with contextlib.suppress(OSError):
                 Path(path).unlink()
 
-    # Always write gh's exact stdout back to the caller.
     if proc.stdout:
         sys.stdout.buffer.write(proc.stdout)
         sys.stdout.buffer.flush()
@@ -205,18 +191,8 @@ def main(argv: list[str] | None = None) -> int:
             stdout_text = proc.stdout.decode("utf-8", errors="replace")
             parsed = parse_github_url(stdout_text)
             if parsed:
-                title = extract_flag_value(args, "--title", "-t")
-                with LedgerDB() as db:
-                    db.record_artifact(
-                        ctx,
-                        kind=parsed["kind"],
-                        repo=parsed["repo"],
-                        external_id=parsed["external_id"],
-                        url=parsed["url"],
-                        title=title,
-                        metadata={"via": f"gh {noun} {verb}"},
-                    )
-                spawn_background_sync()
+                uri = github_subject_uri(parsed["kind"], parsed["repo"], parsed["external_id"])
+                record_attestation(ctx, subject_uri=uri)
         except Exception as exc:
             debug(f"gh record failed: {exc}")
 

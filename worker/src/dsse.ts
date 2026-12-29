@@ -1,9 +1,10 @@
 /**
- * DSSE (Dead Simple Signing Envelope) + in-toto Statement v1 parsing & verification.
+ * DSSE (Dead Simple Signing Envelope) + opaque in-toto Statement v1 verification.
+ * Zero external identity lookups: the ledger verifies cryptographic signature validity
+ * and indexes by blind subject hashes, session GUID, and opaque signer fingerprint.
  */
 
-import { verifyPrincipalOwnsPubkey, type KeyCache } from "./keys.ts";
-import { base64ToBytes, canonicalJson, sha256Hex, verifySshSig } from "./sshsig.ts";
+import { base64ToBytes, canonicalJson, sha256Hex, sshPubkeyFingerprint, verifySshSig } from "./sshsig.ts";
 
 export const IN_TOTO_STATEMENT_TYPE = "https://in-toto.io/Statement/v1";
 export const IN_TOTO_PAYLOAD_TYPE = "application/vnd.in-toto+json";
@@ -25,15 +26,8 @@ export interface InTotoSubject {
   digest: { sha256: string; [alg: string]: string };
 }
 
-export interface ProvenancePredicate {
-  kind: string;
-  actor: {
-    principal: string;
-    agent: string;
-    name?: string;
-    model?: string;
-    session: string;
-  };
+export interface OpaquePredicate {
+  session: string;
   aliasOf?: string;
   ts: string;
   ext?: Record<string, unknown>;
@@ -43,7 +37,7 @@ export interface InTotoStatement {
   _type: string;
   subject: InTotoSubject[];
   predicateType: string;
-  predicate: ProvenancePredicate;
+  predicate: OpaquePredicate;
 }
 
 const HEX64 = /^[0-9a-f]{64}$/;
@@ -69,15 +63,21 @@ export async function entryId(envelope: DsseEnvelope): Promise<string> {
 
 export async function validateAndVerifyDsse(
   envelope: DsseEnvelope,
-  keyCache?: KeyCache,
-): Promise<{ ok: true; id: string; statement: InTotoStatement; hashes: string[] } | { ok: false; error: string }> {
+): Promise<
+  | { ok: true; id: string; statement: InTotoStatement; hashes: string[]; signer: string }
+  | { ok: false; error: string }
+> {
   if (!envelope || typeof envelope !== "object") {
     return { ok: false, error: "invalid envelope" };
   }
   if (envelope.payloadType !== IN_TOTO_PAYLOAD_TYPE) {
     return { ok: false, error: `unsupported payloadType: ${envelope.payloadType}` };
   }
-  if (typeof envelope.payload !== "string" || !Array.isArray(envelope.signatures) || envelope.signatures.length === 0) {
+  if (
+    typeof envelope.payload !== "string" ||
+    !Array.isArray(envelope.signatures) ||
+    envelope.signatures.length === 0
+  ) {
     return { ok: false, error: "missing payload or signatures" };
   }
 
@@ -107,15 +107,15 @@ export async function validateAndVerifyDsse(
   }
 
   const pred = statement.predicate;
-  if (!pred?.kind || !pred?.actor?.principal || !pred?.actor?.agent || !pred?.actor?.session || !pred?.ts) {
-    return { ok: false, error: "missing predicate fields" };
+  if (!pred?.session || !pred?.ts) {
+    return { ok: false, error: "missing predicate.session or predicate.ts" };
   }
   if (pred.aliasOf && !HEX64.test(pred.aliasOf)) {
     return { ok: false, error: "predicate.aliasOf must be 64-hex" };
   }
 
   const pae = dssePae(envelope.payloadType, payloadBytes);
-  let verifiedAny = false;
+  let verifiedSigner: string | null = null;
 
   for (const sigEntry of envelope.signatures) {
     if (!sigEntry?.keyid || !sigEntry?.sig) continue;
@@ -133,18 +133,14 @@ export async function validateAndVerifyDsse(
         pubkeyLine: sigEntry.keyid,
         namespace: SSHSIG_NAMESPACE,
       });
-      if (!sigOk) continue;
-
-      const ownerOk = await verifyPrincipalOwnsPubkey(pred.actor.principal, sigEntry.keyid, keyCache);
-      if (!ownerOk) {
-        return { ok: false, error: `pubkey not authorized for principal ${pred.actor.principal}` };
+      if (sigOk) {
+        verifiedSigner = await sshPubkeyFingerprint(sigEntry.keyid);
+        break;
       }
-      verifiedAny = true;
-      break;
     }
   }
 
-  if (!verifiedAny) {
+  if (!verifiedSigner) {
     return { ok: false, error: "no valid signature in DSSE envelope" };
   }
 
@@ -153,5 +149,6 @@ export async function validateAndVerifyDsse(
     id: await entryId(envelope),
     statement,
     hashes,
+    signer: verifiedSigner,
   };
 }

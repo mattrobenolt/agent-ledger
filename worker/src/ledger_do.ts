@@ -1,9 +1,8 @@
 /**
- * Durable Object backed by Cloudflare DO SQLite (for indexed queries)
+ * Durable Object backed by Cloudflare DO SQLite (for indexed opaque queries)
  * + R2 (for immutable, content-addressed DSSE entry archival).
  */
 
-import { type KeyCache } from "./keys.ts";
 import { validateAndVerifyDsse, type DsseEnvelope } from "./dsse.ts";
 
 export interface Env {
@@ -33,16 +32,22 @@ export class LedgerDO {
 
   private ensureSchema(): void {
     if (this.initialized) return;
+
+    // Reset pre-opaque POC tables if migrating from principal/kind schema.
+    const cols = this.sql
+      .exec("PRAGMA table_info(entries)")
+      .toArray()
+      .map((r) => String((r as { name: string }).name));
+    if (cols.length > 0 && !cols.includes("signer")) {
+      this.sql.exec("DROP TABLE IF EXISTS key_index; DROP TABLE IF EXISTS entries; DROP TABLE IF EXISTS key_cache;");
+    }
+
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS entries (
         id            TEXT PRIMARY KEY,
         primary_hash  TEXT NOT NULL,
         alias_of      TEXT,
-        kind          TEXT NOT NULL,
-        principal     TEXT NOT NULL,
-        agent         TEXT NOT NULL,
-        agent_name    TEXT,
-        model         TEXT,
+        signer        TEXT NOT NULL,
         session_id    TEXT NOT NULL,
         ts            TEXT NOT NULL,
         envelope_json TEXT NOT NULL,
@@ -56,48 +61,17 @@ export class LedgerDO {
       );
 
       CREATE INDEX IF NOT EXISTS idx_entries_session ON entries(session_id, ts DESC);
-      CREATE INDEX IF NOT EXISTS idx_entries_principal ON entries(principal, ts DESC);
+      CREATE INDEX IF NOT EXISTS idx_entries_signer ON entries(signer, ts DESC);
       CREATE INDEX IF NOT EXISTS idx_entries_ts ON entries(ts DESC);
-
-      CREATE TABLE IF NOT EXISTS key_cache (
-        principal  TEXT PRIMARY KEY,
-        keys_json  TEXT NOT NULL,
-        expires_at INTEGER NOT NULL
-      );
     `);
     this.initialized = true;
   }
 
-  private keyCache(): KeyCache {
-    return {
-      get: (principal: string) => {
-        const now = Math.floor(Date.now() / 1000);
-        const rows = this.sql
-          .exec("SELECT keys_json, expires_at FROM key_cache WHERE principal = ?", principal)
-          .toArray();
-        if (rows.length === 0) return null;
-        const row = rows[0] as { keys_json: string; expires_at: number };
-        if (row.expires_at < now) return null;
-        return JSON.parse(row.keys_json) as string[];
-      },
-      set: (principal: string, keys: string[], ttlSeconds: number) => {
-        const expiresAt = Math.floor(Date.now() / 1000) + ttlSeconds;
-        this.sql.exec(
-          `INSERT INTO key_cache (principal, keys_json, expires_at) VALUES (?, ?, ?)
-           ON CONFLICT(principal) DO UPDATE SET keys_json = excluded.keys_json, expires_at = excluded.expires_at`,
-          principal,
-          JSON.stringify(keys),
-          expiresAt,
-        );
-      },
-    };
-  }
-
   private async ingestOne(envelope: DsseEnvelope): Promise<{ ok: boolean; id?: string; error?: string }> {
-    const check = await validateAndVerifyDsse(envelope, this.keyCache());
+    const check = await validateAndVerifyDsse(envelope);
     if (!check.ok) return { ok: false, error: check.error };
 
-    const { id, statement, hashes } = check;
+    const { id, statement, hashes, signer } = check;
     const pred = statement.predicate;
     const envelopeJson = JSON.stringify(envelope);
     const ingestedAt = new Date().toISOString();
@@ -110,18 +84,13 @@ export class LedgerDO {
 
     this.sql.exec(
       `INSERT OR IGNORE INTO entries (
-         id, primary_hash, alias_of, kind, principal, agent, agent_name,
-         model, session_id, ts, envelope_json, ingested_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         id, primary_hash, alias_of, signer, session_id, ts, envelope_json, ingested_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       id,
       hashes[0],
       pred.aliasOf ?? null,
-      pred.kind,
-      pred.actor.principal,
-      pred.actor.agent,
-      pred.actor.name ?? null,
-      pred.actor.model ?? null,
-      pred.actor.session,
+      signer,
+      pred.session,
       pred.ts,
       envelopeJson,
       ingestedAt,
@@ -215,9 +184,7 @@ export class LedgerDO {
       const body = (await request.json()) as {
         hashes?: string[];
         session?: string;
-        principal?: string;
-        name?: string;
-        kind?: string;
+        signer?: string;
         limit?: number;
       };
 
@@ -237,17 +204,9 @@ export class LedgerDO {
         clauses.push("(session_id = ? OR session_id LIKE ?)");
         args.push(body.session, body.session + "%");
       }
-      if (body.principal) {
-        clauses.push("principal = ?");
-        args.push(body.principal);
-      }
-      if (body.name) {
-        clauses.push("agent_name = ?");
-        args.push(body.name);
-      }
-      if (body.kind) {
-        clauses.push("kind = ?");
-        args.push(body.kind);
+      if (body.signer) {
+        clauses.push("signer = ?");
+        args.push(body.signer);
       }
       const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
       const limit = Math.min(Number(body.limit || 50), 200);
@@ -264,12 +223,9 @@ export class LedgerDO {
 
     if (request.method === "GET" && path === "/api/v1/log/recent") {
       const limit = Math.min(Number(url.searchParams.get("limit") || 50), 200);
-      const kind = url.searchParams.get("kind");
-      const rows = (
-        kind
-          ? this.sql.exec("SELECT id, envelope_json, ingested_at FROM entries WHERE kind = ? ORDER BY ts DESC LIMIT ?", kind, limit)
-          : this.sql.exec("SELECT id, envelope_json, ingested_at FROM entries ORDER BY ts DESC LIMIT ?", limit)
-      ).toArray() as Array<{ id: string; envelope_json: string; ingested_at: string }>;
+      const rows = this.sql
+        .exec("SELECT id, envelope_json, ingested_at FROM entries ORDER BY ts DESC LIMIT ?", limit)
+        .toArray() as Array<{ id: string; envelope_json: string; ingested_at: string }>;
       return jsonResponse({
         entries: rows.map((r) => ({ id: r.id, envelope: JSON.parse(r.envelope_json), ingestedAt: r.ingested_at })),
       });

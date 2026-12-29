@@ -1,4 +1,4 @@
-"""Git shim: transparently records commits and rewrites for active agent sessions."""
+"""Git shim: signs and records DSSE attestations for commits and rewrites."""
 
 from __future__ import annotations
 
@@ -8,13 +8,12 @@ import sys
 from pathlib import Path
 
 from .context import AgentContext, detect_context
-from .db import LedgerDB
-from .sync import spawn_background_sync
-from .util import debug, find_real_binary, git_output, git_patch_id, git_repo_identity
+from .record import record_attestation
+from .spec import git_commit_uri, git_patch_uri
+from .util import debug, find_real_binary, git_output, git_patch_id
 
 TRACKED_SUBCOMMANDS = frozenset({"commit", "cherry-pick", "merge", "rebase", "revert", "am"})
 
-# Global git flags that take a separate value argument.
 _FLAGS_WITH_ARG = frozenset(
     {
         "-C",
@@ -66,28 +65,20 @@ def parse_git_invocation(argv: list[str]) -> tuple[str | None, list[str], str | 
 
 
 def _record_commit(
-    db: LedgerDB,
     ctx: AgentContext,
     real_git: str,
     sha: str,
     *,
-    repo: str,
-    branch: str | None,
     cwd: str | None,
     git_dir: str | None,
-    subcommand: str,
+    alias_of_sha: str | None = None,
 ) -> None:
-    subject = git_output(real_git, ["log", "-1", "--format=%s", sha], cwd=cwd, git_dir=git_dir)
     patch_id = git_patch_id(real_git, sha, cwd=cwd, git_dir=git_dir)
-    db.record_artifact(
+    record_attestation(
         ctx,
-        kind="commit",
-        repo=repo,
-        external_id=sha,
-        title=subject,
-        branch=branch,
-        patch_id=patch_id,
-        metadata={"via": f"git {subcommand}"},
+        subject_uri=git_commit_uri(sha),
+        alias_uris=[git_patch_uri(patch_id)] if patch_id else None,
+        alias_of_uri=git_commit_uri(alias_of_sha) if alias_of_sha else None,
     )
 
 
@@ -105,99 +96,66 @@ def _record_post_git(
     if not new_head or new_head == old_head:
         return
 
-    repo = git_repo_identity(real_git, cwd=cwd, git_dir=git_dir)
-    branch = git_output(real_git, ["symbolic-ref", "--short", "HEAD"], cwd=cwd, git_dir=git_dir)
+    if subcommand == "commit":
+        alias_of = old_head if ("--amend" in sub_args and old_head) else None
+        _record_commit(ctx, real_git, new_head, cwd=cwd, git_dir=git_dir, alias_of_sha=alias_of)
+        return
 
-    with LedgerDB() as db:
-        if subcommand == "commit":
-            _record_commit(
-                db,
-                ctx,
-                real_git,
-                new_head,
-                repo=repo,
-                branch=branch,
-                cwd=cwd,
-                git_dir=git_dir,
-                subcommand=subcommand,
-            )
-            if "--amend" in sub_args and old_head:
-                db.record_commit_alias(
-                    old_sha=old_head, new_sha=new_head, repo=repo, reason="amend"
-                )
-            return
-
-        if subcommand in ("cherry-pick", "revert", "merge", "am"):
-            rev_range = f"{old_head}..{new_head}" if old_head else new_head
-            shas_raw = git_output(
-                real_git, ["rev-list", "--max-count=50", rev_range], cwd=cwd, git_dir=git_dir
-            )
-            shas = [s for s in (shas_raw or "").splitlines() if s]
-            for sha in shas:
-                _record_commit(
-                    db,
-                    ctx,
+    if subcommand in ("cherry-pick", "revert", "merge", "am"):
+        rev_range = f"{old_head}..{new_head}" if old_head else new_head
+        shas_raw = git_output(
+            real_git, ["rev-list", "--max-count=50", rev_range], cwd=cwd, git_dir=git_dir
+        )
+        shas = [s for s in (shas_raw or "").splitlines() if s]
+        picked_src: str | None = None
+        if subcommand == "cherry-pick" and len(shas) == 1:
+            picked = [a for a in sub_args if not a.startswith("-")]
+            if len(picked) == 1:
+                picked_src = git_output(
                     real_git,
-                    sha,
-                    repo=repo,
-                    branch=branch,
+                    ["rev-parse", "--verify", f"{picked[0]}^{{commit}}"],
                     cwd=cwd,
                     git_dir=git_dir,
-                    subcommand=subcommand,
                 )
-            # For single-commit cherry-pick, also alias the picked commit if we can resolve it
-            if subcommand == "cherry-pick" and len(shas) == 1:
-                picked = [a for a in sub_args if not a.startswith("-")]
-                if len(picked) == 1:
-                    src_sha = git_output(
-                        real_git,
-                        ["rev-parse", "--verify", f"{picked[0]}^{{commit}}"],
-                        cwd=cwd,
-                        git_dir=git_dir,
-                    )
-                    if src_sha:
-                        db.record_commit_alias(
-                            old_sha=src_sha, new_sha=shas[0], repo=repo, reason="cherry-pick"
-                        )
-            return
+        for sha in shas:
+            _record_commit(
+                ctx,
+                real_git,
+                sha,
+                cwd=cwd,
+                git_dir=git_dir,
+                alias_of_sha=picked_src if len(shas) == 1 else None,
+            )
+        return
 
-        if subcommand == "rebase" and old_head:
-            # Record aliases by matching patch-ids between old_head's unmerged commits and new_head
-            new_shas_raw = git_output(
+    if subcommand == "rebase" and old_head:
+        new_shas_raw = git_output(
+            real_git,
+            ["rev-list", "--max-count=50", f"{old_head}..{new_head}"],
+            cwd=cwd,
+            git_dir=git_dir,
+        )
+        old_shas_raw = git_output(
+            real_git,
+            ["rev-list", "--max-count=50", f"{new_head}..{old_head}"],
+            cwd=cwd,
+            git_dir=git_dir,
+        )
+        old_by_pid: dict[str, str] = {}
+        for osha in (old_shas_raw or "").splitlines():
+            pid = git_patch_id(real_git, osha, cwd=cwd, git_dir=git_dir)
+            if pid:
+                old_by_pid[pid] = osha
+        for nsha in (new_shas_raw or "").splitlines():
+            pid = git_patch_id(real_git, nsha, cwd=cwd, git_dir=git_dir)
+            _record_commit(
+                ctx,
                 real_git,
-                ["rev-list", "--max-count=50", f"{old_head}..{new_head}"],
+                nsha,
                 cwd=cwd,
                 git_dir=git_dir,
+                alias_of_sha=old_by_pid.get(pid) if pid else None,
             )
-            old_shas_raw = git_output(
-                real_git,
-                ["rev-list", "--max-count=50", f"{new_head}..{old_head}"],
-                cwd=cwd,
-                git_dir=git_dir,
-            )
-            old_by_pid: dict[str, str] = {}
-            for osha in (old_shas_raw or "").splitlines():
-                pid = git_patch_id(real_git, osha, cwd=cwd, git_dir=git_dir)
-                if pid:
-                    old_by_pid[pid] = osha
-            for nsha in (new_shas_raw or "").splitlines():
-                pid = git_patch_id(real_git, nsha, cwd=cwd, git_dir=git_dir)
-                if pid and pid in old_by_pid:
-                    db.record_commit_alias(
-                        old_sha=old_by_pid[pid], new_sha=nsha, repo=repo, reason="rebase"
-                    )
-                else:
-                    _record_commit(
-                        db,
-                        ctx,
-                        real_git,
-                        nsha,
-                        repo=repo,
-                        branch=branch,
-                        cwd=cwd,
-                        git_dir=git_dir,
-                        subcommand=subcommand,
-                    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -224,7 +182,6 @@ def main(argv: list[str] | None = None) -> int:
             _record_post_git(
                 ctx, real_git, subcommand, sub_args, old_head, cwd=eff_cwd, git_dir=git_dir
             )
-            spawn_background_sync()
         except Exception as exc:
             debug(f"git record failed: {exc}")
 

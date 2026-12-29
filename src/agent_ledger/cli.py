@@ -15,169 +15,117 @@ from typing import Any
 
 from .context import AgentContext, detect_context
 from .db import LedgerDB, default_db_path
+from .enrich import enrich_git_commit, find_pi_session_file, normalize_entry
+from .record import record_attestation
 from .server import make_server
-from .signing import read_pubkey_line, resolve_signing_key, ssh_pubkey_fingerprint, verify_dsse
-from .spec import (
-    candidate_subject_hashes,
-    decode_statement,
-    git_commit_uri,
-    git_patch_uri,
-    subject_hash,
-)
+from .signing import read_pubkey_line, resolve_signing_key, ssh_pubkey_fingerprint
+from .spec import candidate_subject_hashes, git_commit_uri, git_patch_uri, subject_hash
 from .sync import (
-    _fetch_github_pubkeys,
     default_remote_url,
     remote_get_entry,
     remote_lookup,
     remote_session,
-    resolve_or_detect_principal,
-    spawn_background_sync,
     sync_pending,
     verify_entry_offline,
 )
-from .util import debug, find_real_binary, git_output, git_patch_id, parse_github_url
+from .util import debug, find_real_binary, git_output, git_patch_id
 
-_REPO_REF_RE = re.compile(r"^(?P<repo>[^/\s]+/[^#\s]+)#(?P<num>\d+)$")
 _BLAME_LINE_RE = re.compile(r"^[0-9a-f]{40} ")
+_SHA40_RE = re.compile(r"^[0-9a-fA-F]{40}$")
 _EMPTY_SHA = "0" * 40
 
 
-def _format_actor(row: dict[str, Any]) -> str:
-    label = row.get("agent_name") or row.get("agent") or "agent"
-    model = row.get("model")
-    sid = (row.get("session_id") or "")[:8]
-    principal = row.get("principal")
-    prefix = f"{principal} / " if principal else ""
-    if model:
-        return f"{prefix}{label} ({model}) [{sid}]"
-    return f"{prefix}{label} [{sid}]"
-
-
-def _remote_entry_to_row(entry: dict[str, Any], *, target: str) -> dict[str, Any]:
-    env = entry.get("envelope", entry)
-    stmt = decode_statement(env)
-    pred = stmt.get("predicate", {})
-    actor = pred.get("actor", {})
-    subjects = stmt.get("subject") or []
-    primary_hash = (subjects[0].get("digest") or {}).get("sha256") if subjects else None
-    verified = verify_dsse(env)
-    return {
-        "kind": pred.get("kind", "unknown"),
-        "repo": "(public-ledger)",
-        "external_id": target,
-        "subject_hash": primary_hash,
-        "entry_id": entry.get("id"),
-        "principal": actor.get("principal"),
-        "agent": actor.get("agent"),
-        "agent_name": actor.get("name"),
-        "model": actor.get("model"),
-        "session_id": actor.get("session"),
-        "created_at": pred.get("ts"),
-        "verified": verified,
-        "resolved_via": "remote" + (" (dsse sig verified)" if verified else " (UNVERIFIED)"),
-    }
-
-
-def _lookup_local(db: LedgerDB, target: str) -> tuple[list[dict[str, Any]], list[str]]:
-    """Return local matches for target plus blind hashes to try remotely."""
-    gh = parse_github_url(target)
-    if gh:
-        rows = db.lookup_github(url=gh["url"]) or db.lookup_github(
-            repo=gh["repo"], ref=gh["external_id"]
-        )
-        return rows, candidate_subject_hashes(target)
-
-    if m := _REPO_REF_RE.match(target):
-        rows = db.lookup_github(repo=m.group("repo"), ref=f"#{m.group('num')}")
-        return rows, candidate_subject_hashes(target)
-
-    if ":" in target and not target.startswith("http"):
-        h = subject_hash(target)
-        return db.lookup_by_hash(h), [h]
-
-    sha = target
-    patch_id: str | None = None
+def _resolve_target_hashes(target: str) -> tuple[list[str], dict[str, str] | None]:
+    """Return (candidate 64-hex blind hashes, optional local git enrichment)."""
     real_git = find_real_binary("git", exclude_dir=os.environ.get("AGENT_LEDGER_SHIM_DIR"))
-    if real_git:
+    if real_git and ":" not in target and "#" not in target and not target.startswith("http"):
         resolved = git_output(real_git, ["rev-parse", "--verify", f"{target}^{{commit}}"])
         if resolved:
-            sha = resolved
-            patch_id = git_patch_id(real_git, sha)
+            hashes = [subject_hash(git_commit_uri(resolved))]
+            pid = git_patch_id(real_git, resolved)
+            if pid:
+                hashes.append(subject_hash(git_patch_uri(pid)))
+            return hashes, enrich_git_commit(real_git, resolved)
 
-    row = db.lookup_commit(sha, patch_id=patch_id)
-    if row:
-        return [row], []
+    if _SHA40_RE.match(target):
+        return [subject_hash(git_commit_uri(target))], enrich_git_commit(real_git, target)
 
-    if re.match(r"^[0-9a-fA-F]{40}$", sha):
-        hashes = [subject_hash(git_commit_uri(sha))]
-        if patch_id:
-            hashes.append(subject_hash(git_patch_uri(patch_id)))
-        return [], hashes
-    return [], candidate_subject_hashes(target)
-
-
-def _remote_who_rows(
-    remote: str, candidate_hashes: list[str], *, target: str
-) -> list[dict[str, Any]]:
-    rows: list[dict[str, Any]] = []
-    seen_ids: set[str] = set()
-    try:
-        res_map = remote_lookup(remote, candidate_hashes)
-        for h in candidate_hashes:
-            for entry in res_map.get(h, []):
-                eid = str(entry.get("id", ""))
-                if eid and eid in seen_ids:
-                    continue
-                seen_ids.add(eid)
-                rows.append(_remote_entry_to_row(entry, target=target))
-    except Exception as exc:
-        debug(f"remote lookup failed: {exc}")
-        return []
-    return rows
+    return candidate_subject_hashes(target), None
 
 
 def _cmd_who(args: argparse.Namespace) -> int:
     target: str = args.target
-    with LedgerDB() as db:
-        rows, candidate_hashes = _lookup_local(db, target)
-
-    if rows:
-        return _emit_who(rows, as_json=args.json, target=target)
-
     remote = args.remote or default_remote_url()
-    if remote and candidate_hashes:
-        remote_rows = _remote_who_rows(remote, candidate_hashes, target=target)
-        if remote_rows:
-            return _emit_who(remote_rows, as_json=args.json, target=target)
+    hashes, git_info = _resolve_target_hashes(target)
 
-    return _emit_who([], as_json=args.json, target=target)
+    records: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+
+    with LedgerDB() as db:
+        if not args.remote_only:
+            for h in hashes:
+                for entry in db.lookup_hash(h):
+                    if entry["id"] not in seen_ids:
+                        seen_ids.add(entry["id"])
+                        records.append(
+                            normalize_entry(
+                                entry,
+                                source="cache",
+                                git_info=git_info,
+                                include_envelope=args.include_envelope,
+                            )
+                        )
+
+        if not records and remote and hashes:
+            try:
+                res_map = remote_lookup(remote, hashes)
+            except Exception as exc:
+                debug(f"remote lookup failed: {exc}")
+                res_map = {}
+
+            for h in hashes:
+                for entry in res_map.get(h, []):
+                    eid = str(entry.get("id", ""))
+                    if eid and eid in seen_ids:
+                        continue
+                    if eid:
+                        seen_ids.add(eid)
+                    env = entry.get("envelope")
+                    if isinstance(env, dict):
+                        db.put_entry(env, synced=True)
+                    records.append(
+                        normalize_entry(
+                            entry,
+                            source="remote",
+                            git_info=git_info,
+                            include_envelope=args.include_envelope,
+                        )
+                    )
+
+    return _emit_who(records, as_json=args.json, target=target)
 
 
-def _emit_who(rows: list[dict[str, Any]], *, as_json: bool, target: str) -> int:
+def _emit_who(records: list[dict[str, Any]], *, as_json: bool, target: str) -> int:
     if as_json:
-        print(json.dumps(rows, indent=2))
-        return 0 if rows else 1
-    if not rows:
+        print(json.dumps(records, indent=2))
+        return 0 if records else 1
+    if not records:
         print(f"No agent record for {target}")
         return 1
-    for r in rows:
-        via = (
-            f" (via {r['resolved_via']})"
-            if r.get("resolved_via") and r["resolved_via"] != "direct"
-            else ""
-        )
-        print(f"{r['kind']}  {r['repo']}  {r['external_id']}{via}")
-        print(f"  actor:   {_format_actor(r)}")
-        print(f"  session: {r['session_id']}")
-        if r.get("session_file"):
-            print(f"  log:     {r['session_file']}")
-        if r.get("title"):
-            print(f"  title:   {r['title']}")
-        if r.get("url"):
-            print(f"  url:     {r['url']}")
-        if r.get("subject_hash"):
-            print(f"  hash:    {r['subject_hash']}")
-        print(f"  when:    {r['created_at']}")
+    for r in records:
+        sig = "verified" if r["verified"] else "UNVERIFIED"
+        print(f"{target}  [{r['source']}, {sig}]")
+        print(f"  session: {r['session']}")
+        print(f"  signer:  {r['signer']}")
+        print(f"  entry:   {r['id']}")
+        print(f"  subject: {r['subject']}")
+        print(f"  when:    {r['ts']}")
+        local = r.get("local") or {}
+        if local.get("pi_session_file"):
+            print(f"  pi log:  {local['pi_session_file']}")
+        git_meta = local.get("git")
+        if git_meta:
+            print(f"  git:     {git_meta['repo']} {git_meta['sha'][:10]} {git_meta['subject']}")
     return 0
 
 
@@ -191,9 +139,9 @@ def _cmd_attest(args: argparse.Namespace) -> int:
             return 1
         ctx = AgentContext(
             session_id=args.session,
-            agent=args.agent or "manual",
-            agent_name=args.name,
-            model=args.model,
+            agent="manual",
+            agent_name=None,
+            model=None,
             provider=None,
             session_file=None,
             host=os.uname().nodename,
@@ -206,48 +154,34 @@ def _cmd_attest(args: argparse.Namespace) -> int:
             k, v = pair.split("=", 1)
             ext[k] = v
 
-    subject_uri = args.subject_uri
-    s_hash = subject_hash(subject_uri)
-    with LedgerDB() as db:
-        db.record_artifact(
-            ctx,
-            kind=args.kind,
-            repo=args.namespace or subject_uri.split(":", 1)[0],
-            external_id=subject_uri,
-            subject_uri=subject_uri,
-            title=args.title,
-            url=args.url,
-            alias_of_uri=args.alias_of,
-            metadata=ext or None,
-        )
-    spawn_background_sync()
-
+    eid = record_attestation(
+        ctx,
+        subject_uri=args.subject_uri,
+        alias_of_uri=args.alias_of,
+        ext=ext or None,
+        signing_key=Path(args.signing_key).expanduser() if args.signing_key else None,
+    )
+    s_hash = subject_hash(args.subject_uri)
     out = {
-        "subject_uri": subject_uri,
-        "subject_hash": s_hash,
-        "kind": args.kind,
-        "session_id": ctx.session_id,
+        "id": eid,
+        "subject": s_hash,
+        "session": ctx.session_id,
     }
     if args.json:
         print(json.dumps(out, indent=2))
     else:
-        print(f"recorded {args.kind} {subject_uri} (hash={s_hash[:16]}...)")
+        print(f"recorded entry={eid[:12]} subject={s_hash[:16]}... session={ctx.session_id[:8]}")
     return 0
 
 
 def _cmd_sync(args: argparse.Namespace) -> int:
     remote = args.remote or default_remote_url()
     if not remote:
-        sys.stderr.write("agent-ledger: pass --remote URL or set AGENT_LEDGER_REMOTE\n")
+        if not args.quiet:
+            sys.stderr.write("agent-ledger: remote sync is disabled (pass --remote URL)\n")
         return 1
     with LedgerDB() as db:
-        stats = sync_pending(
-            db,
-            remote_url=remote,
-            signing_key=Path(args.signing_key).expanduser() if args.signing_key else None,
-            principal=args.principal,
-            limit=args.limit,
-        )
+        stats = sync_pending(db, remote_url=remote, limit=args.limit)
     if args.json:
         print(json.dumps(stats, indent=2))
     elif not args.quiet:
@@ -257,65 +191,81 @@ def _cmd_sync(args: argparse.Namespace) -> int:
 
 def _cmd_recent(args: argparse.Namespace) -> int:
     with LedgerDB() as db:
-        rows = db.recent_artifacts(kind=args.kind, repo=args.repo, limit=args.limit)
+        entries = db.recent(limit=args.limit)
+    records = [normalize_entry(e, source="cache") for e in entries]
     if args.json:
-        print(json.dumps(rows, indent=2))
+        print(json.dumps(records, indent=2))
         return 0
-    if not rows:
-        print("No artifacts recorded yet.")
+    if not records:
+        print("No entries cached locally yet.")
         return 0
-    for r in rows:
-        ext = r["external_id"][:10] if r["kind"] == "commit" else r["external_id"]
-        title = (r.get("title") or "").replace("\n", " ")[:60]
-        actor = _format_actor(r)
-        print(f"{r['created_at']}  {r['kind']:<10}  {r['repo']} {ext:<10}  {actor}  {title}")
+    for r in records:
+        print(
+            f"{r['ts']}  entry={r['id'][:10]}  session={str(r['session'])[:8]}  "
+            f"subject={str(r['subject'])[:12]}  signer={str(r['signer'])[:18]}"
+        )
     return 0
 
 
 def _cmd_session(args: argparse.Namespace) -> int:
-    with LedgerDB() as db:
-        sess, arts = db.session_artifacts(args.session_id)
-
     remote = args.remote or default_remote_url()
-    if not sess and remote:
-        try:
-            entries = remote_session(remote, args.session_id)
-        except Exception as exc:
-            debug(f"remote session lookup failed: {exc}")
-            entries = []
-        if entries:
-            rows = [_remote_entry_to_row(e, target=e.get("id", "")[:12]) for e in entries]
-            first = rows[0]
-            sess = {
-                "session_id": first["session_id"],
-                "agent": first["agent"],
-                "agent_name": first["agent_name"],
-                "model": first["model"],
-                "provider": None,
-                "session_file": None,
-                "first_seen_at": rows[-1]["created_at"],
-                "last_seen_at": first["created_at"],
-            }
-            arts = rows
+    records: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+
+    with LedgerDB() as db:
+        for e in db.by_session(args.session_id):
+            seen_ids.add(e["id"])
+            records.append(normalize_entry(e, source="cache"))
+
+        if (not records or args.remote) and remote:
+            try:
+                remote_entries = remote_session(remote, args.session_id)
+            except Exception as exc:
+                debug(f"remote session lookup failed: {exc}")
+                remote_entries = []
+            for e in remote_entries:
+                eid = str(e.get("id", ""))
+                if eid in seen_ids:
+                    continue
+                seen_ids.add(eid)
+                env = e.get("envelope")
+                if isinstance(env, dict):
+                    db.put_entry(env, synced=True)
+                records.append(normalize_entry(e, source="remote"))
 
     if args.json:
-        print(json.dumps({"session": sess, "artifacts": arts}, indent=2))
-        return 0 if sess else 1
-    if not sess:
+        print(json.dumps({"session_id": args.session_id, "entries": records}, indent=2))
+        return 0 if records else 1
+    if not records:
         print(f"Unknown session: {args.session_id}")
         return 1
-    print(f"session:  {sess['session_id']}")
-    print(f"agent:    {sess['agent']} ({sess.get('agent_name') or 'unnamed'})")
-    if sess.get("model"):
-        print(f"model:    {sess['model']} ({sess.get('provider') or '?'})")
-    if sess.get("session_file"):
-        print(f"log:      {sess['session_file']}")
-    print(f"seen:     {sess['first_seen_at']} .. {sess['last_seen_at']}")
-    print(f"artifacts ({len(arts)}):")
-    for a in arts:
-        ext = a["external_id"][:10] if a["kind"] == "commit" else a["external_id"]
-        title = (a.get("title") or a.get("subject_hash", "")[:16]).replace("\n", " ")[:60]
-        print(f"  {a['created_at']}  {a['kind']:<14}  {a['repo']} {ext:<12}  {title}")
+
+    sid = str(records[0]["session"])
+    print(f"session:  {sid}")
+    print(f"signer:   {records[0]['signer']}")
+    pi_log = find_pi_session_file(sid)
+    if pi_log:
+        print(f"pi log:   {pi_log}")
+    print(f"entries ({len(records)}):")
+    for r in records:
+        print(f"  {r['ts']}  entry={r['id'][:10]}  subject={str(r['subject'])[:16]}")
+    return 0
+
+
+def _cmd_sessions(args: argparse.Namespace) -> int:
+    with LedgerDB() as db:
+        rows = db.list_sessions(limit=args.limit)
+    if args.json:
+        print(json.dumps(rows, indent=2))
+        return 0
+    if not rows:
+        print("No sessions cached locally yet.")
+        return 0
+    for s in rows:
+        print(
+            f"{s['last_seen_at']}  {s['session_id'][:8]}  "
+            f"signer={str(s['signer'])[:18]}  entries={s['entry_count']}"
+        )
     return 0
 
 
@@ -331,47 +281,27 @@ def _cmd_verify(args: argparse.Namespace) -> int:
             return 1
         entry = remote_get_entry(remote, target)
 
-    result = verify_entry_offline(entry)
+    result = verify_entry_offline(entry, github_user=args.github_user)
     if args.json:
         print(json.dumps(result, indent=2))
     else:
         status = "VERIFIED" if result["ok"] else "FAILED"
         print(f"{status}  entry={result['id']}")
-        print(
-            f"  id_ok={result['id_ok']}  sig_ok={result['sig_ok']}  "
-            f"principal_ok={result['principal_ok']}"
-        )
-        print(f"  principal: {result['principal']}")
-        print(f"  kind:      {result['kind']}")
-        print(f"  session:   {result['actor'].get('session')}")
+        print(f"  id_ok={result['id_ok']}  sig_ok={result['sig_ok']}")
+        print(f"  signer:  {result['signer']}")
+        print(f"  session: {result['session']}")
+        if result["github_user"]:
+            print(f"  github:  {result['github_user']} (match={result['github_key_match']})")
     return 0 if result["ok"] else 1
 
 
-def _cmd_sessions(args: argparse.Namespace) -> int:
-    with LedgerDB() as db:
-        rows = db.list_sessions(limit=args.limit)
-    if args.json:
-        print(json.dumps(rows, indent=2))
-        return 0
-    if not rows:
-        print("No sessions recorded yet.")
-        return 0
-    for s in rows:
-        name = s.get("agent_name") or s["agent"]
-        model = s.get("model") or "-"
-        print(
-            f"{s['last_seen_at']}  {s['session_id'][:8]}  {name:<10}  {model:<18}  "
-            f"commits={s['commits'] or 0} prs={s['prs'] or 0} issues={s['issues'] or 0}"
-        )
-    return 0
-
-
-def _parse_blame_porcelain(output: str) -> list[tuple[str, int, str, str]]:
+def _parse_blame_porcelain(stdout: str) -> list[tuple[str, int, str, str]]:
     lines: list[tuple[str, int, str, str]] = []
     commit_authors: dict[str, str] = {}
     cur_sha = ""
     cur_lineno = 0
-    for raw in output.splitlines():
+
+    for raw in stdout.splitlines():
         if raw.startswith("\t"):
             lines.append((cur_sha, cur_lineno, commit_authors.get(cur_sha, "?"), raw[1:]))
         elif _BLAME_LINE_RE.match(raw):
@@ -379,43 +309,52 @@ def _parse_blame_porcelain(output: str) -> list[tuple[str, int, str, str]]:
             cur_sha = parts[0]
             cur_lineno = int(parts[2])
         elif raw.startswith("author "):
-            commit_authors[cur_sha] = raw[len("author ") :]
+            commit_authors[cur_sha] = raw.removeprefix("author ")
     return lines
 
 
 def _resolve_blame_agents(
-    real_git: str,
-    lines: list[tuple[str, int, str, str]],
-    remote: str | None,
+    real_git: str, shas: set[str], remote: str | None
 ) -> dict[str, dict[str, Any] | None]:
     cache: dict[str, dict[str, Any] | None] = {}
     missing: dict[str, list[str]] = {}
+
     with LedgerDB() as db:
-        for sha in {s for s, _, _, _ in lines}:
+        for sha in shas:
             if sha == _EMPTY_SHA:
                 cache[sha] = None
                 continue
+            hashes = [subject_hash(git_commit_uri(sha))]
             pid = git_patch_id(real_git, sha)
-            rec = db.lookup_commit(sha, patch_id=pid)
-            cache[sha] = rec
-            if rec is None:
-                hashes = [subject_hash(git_commit_uri(sha))]
-                if pid:
-                    hashes.append(subject_hash(git_patch_uri(pid)))
+            if pid:
+                hashes.append(subject_hash(git_patch_uri(pid)))
+
+            found: dict[str, Any] | None = None
+            for h in hashes:
+                entries = db.lookup_hash(h)
+                if entries:
+                    found = normalize_entry(entries[0], source="cache")
+                    break
+            cache[sha] = found
+            if found is None:
                 missing[sha] = hashes
 
-    # Single batched remote lookup for commits not in the local DB.
-    if remote and missing:
-        try:
-            res_map = remote_lookup(remote, list({h for hs in missing.values() for h in hs}))
-            for sha, hashes in missing.items():
-                for h in hashes:
-                    entries = res_map.get(h, [])
-                    if entries:
-                        cache[sha] = _remote_entry_to_row(entries[0], target=sha)
-                        break
-        except Exception as exc:
-            debug(f"remote blame lookup failed: {exc}")
+        if remote and missing:
+            all_hashes = list({h for hs in missing.values() for h in hs})
+            try:
+                res_map = remote_lookup(remote, all_hashes)
+                for sha, hs in missing.items():
+                    for h in hs:
+                        entries = res_map.get(h, [])
+                        if entries:
+                            env = entries[0].get("envelope")
+                            if isinstance(env, dict):
+                                db.put_entry(env, synced=True)
+                            cache[sha] = normalize_entry(entries[0], source="remote")
+                            break
+            except Exception as exc:
+                debug(f"remote blame lookup failed: {exc}")
+
     return cache
 
 
@@ -439,7 +378,7 @@ def _cmd_blame(args: argparse.Namespace) -> int:
 
     lines = _parse_blame_porcelain(res.stdout)
     remote = args.remote or default_remote_url()
-    cache = _resolve_blame_agents(real_git, lines, remote)
+    cache = _resolve_blame_agents(real_git, {s for s, _, _, _ in lines}, remote)
 
     if args.json:
         payload = [
@@ -458,7 +397,7 @@ def _cmd_blame(args: argparse.Namespace) -> int:
     for sha, lineno, author, text in lines:
         rec = cache[sha]
         if rec:
-            who = f"{rec.get('agent_name') or rec['agent']}:{str(rec.get('session_id') or '')[:8]}"
+            who = f"agent:{str(rec.get('session') or '')[:10]}"
         elif sha == _EMPTY_SHA:
             who = "uncommitted"
         else:
@@ -490,18 +429,12 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     key_path = resolve_signing_key()
     pubkey: str | None = None
     fp: str | None = None
-    principal: str | None = None
-    github_key_match: bool | None = None
     remote_ok: bool | None = None
 
     if key_path:
         try:
             pubkey = read_pubkey_line(key_path)
             fp = ssh_pubkey_fingerprint(pubkey)
-            with LedgerDB(db_path) as db:
-                principal = resolve_or_detect_principal(db, pubkey)
-            if principal.startswith("github:"):
-                github_key_match = pubkey in _fetch_github_pubkeys(principal[7:])
         except Exception as exc:
             debug(f"doctor key check failed: {exc}")
 
@@ -517,9 +450,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         "remote": remote,
         "remote_ok": remote_ok,
         "signing_key": str(key_path) if key_path else None,
-        "fingerprint": fp,
-        "principal": principal,
-        "github_key_match": github_key_match,
+        "signer": fp,
     }
     if args.json:
         print(json.dumps(info, indent=2))
@@ -527,11 +458,8 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         print(f"db:          {db_path}")
         print(f"remote:      {remote or '(disabled)'} (ok={remote_ok})")
         print(f"signing_key: {key_path or 'MISSING'}")
-        print(f"fingerprint: {fp or '-'}")
-        print(f"principal:   {principal or '-'}")
-        if github_key_match is not None:
-            print(f"github_key:  {'matched' if github_key_match else 'NOT FOUND on GitHub'}")
-    ok = bool(key_path and pubkey and (remote_ok is not False) and (github_key_match is not False))
+        print(f"signer:      {fp or '-'}")
+    ok = bool(key_path and pubkey and (remote_ok is not False))
     return 0 if ok else 1
 
 
@@ -539,20 +467,18 @@ def _cmd_status(args: argparse.Namespace) -> int:
     db_path = default_db_path()
     ctx = detect_context()
     with LedgerDB(db_path) as db:
-        s_count = db.conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
-        a_count = db.conn.execute("SELECT COUNT(*) FROM artifacts").fetchone()[0]
-        al_count = db.conn.execute("SELECT COUNT(*) FROM commit_aliases").fetchone()[0]
+        e_count = db.conn.execute("SELECT COUNT(*) FROM entries").fetchone()[0]
         unsynced = db.conn.execute(
-            "SELECT COUNT(*) FROM artifacts WHERE synced_at IS NULL"
+            "SELECT COUNT(*) FROM entries WHERE synced_at IS NULL"
         ).fetchone()[0]
+        s_count = db.conn.execute("SELECT COUNT(DISTINCT session_id) FROM entries").fetchone()[0]
 
     info = {
         "db_path": str(db_path),
         "remote": default_remote_url(),
+        "entries": e_count,
         "sessions": s_count,
-        "artifacts": a_count,
         "unsynced": unsynced,
-        "commit_aliases": al_count,
         "active_context": ctx.__dict__ if ctx else None,
         "git_on_path": shutil.which("git"),
         "gh_on_path": shutil.which("gh"),
@@ -562,9 +488,7 @@ def _cmd_status(args: argparse.Namespace) -> int:
         return 0
     print(f"db:       {db_path}")
     print(f"remote:   {info['remote'] or '(local only)'}")
-    print(
-        f"counts:   sessions={s_count} artifacts={a_count} unsynced={unsynced} aliases={al_count}"
-    )
+    print(f"cache:    entries={e_count} sessions={s_count} unsynced={unsynced}")
     print(f"context:  {ctx.session_id if ctx else 'none (human shell)'}")
     print(f"git:      {info['git_on_path']}")
     print(f"gh:       {info['gh_on_path']}")
@@ -613,9 +537,10 @@ if [ -z "$REAL_GIT" ]; then
   echo "agent-ledger: real git not found on PATH" >&2
   exit 127
 fi
+export PATH="$_new_path"
 
-if [ -z "${{PI_SESSION_ID:-}}" ] && [ -z "${{AGENT_SESSION_ID:-}}" ] \
-  && [ -z "${{CLAUDE_SESSION_ID:-}}" ]; then
+if [ "${{_AGENT_LEDGER_ACTIVE:-}}" = "1" ] || ( [ -z "${{PI_SESSION_ID:-}}" ] \
+  && [ -z "${{AGENT_SESSION_ID:-}}" ] && [ -z "${{CLAUDE_SESSION_ID:-}}" ] ); then
   exec "$REAL_GIT" "$@"
 fi
 
@@ -644,6 +569,7 @@ done
 
 case "$_sub" in
   commit|cherry-pick|merge|rebase|revert|am)
+    export _AGENT_LEDGER_ACTIVE=1
     export AGENT_LEDGER_SHIM_DIR="$SHIM_DIR"
     export AGENT_LEDGER_REAL_GIT="$REAL_GIT"
     export PYTHONPATH="{src_dir}${{PYTHONPATH:+:$PYTHONPATH}}"
@@ -677,9 +603,10 @@ if [ -z "$REAL_GH" ]; then
   echo "agent-ledger: real gh not found on PATH" >&2
   exit 127
 fi
+export PATH="$_new_path"
 
-if [ -z "${{PI_SESSION_ID:-}}" ] && [ -z "${{AGENT_SESSION_ID:-}}" ] \
-  && [ -z "${{CLAUDE_SESSION_ID:-}}" ]; then
+if [ "${{_AGENT_LEDGER_ACTIVE:-}}" = "1" ] || ( [ -z "${{PI_SESSION_ID:-}}" ] \
+  && [ -z "${{AGENT_SESSION_ID:-}}" ] && [ -z "${{CLAUDE_SESSION_ID:-}}" ] ); then
   exec "$REAL_GH" "$@"
 fi
 
@@ -710,6 +637,7 @@ done
 
 case "${{_w1}}:${{_w2}}" in
   issue:create|issue:comment|pr:create|pr:comment|pr:review|pr:merge)
+    export _AGENT_LEDGER_ACTIVE=1
     export AGENT_LEDGER_SHIM_DIR="$SHIM_DIR"
     export AGENT_LEDGER_REAL_GH="$REAL_GH"
     export PYTHONPATH="{src_dir}${{PYTHONPATH:+:$PYTHONPATH}}"
@@ -740,46 +668,35 @@ def build_parser() -> argparse.ArgumentParser:
         "target", help="Commit SHA/rev, GitHub URL, owner/repo#num, opaque URI, or 64-hex hash"
     )
     p_who.add_argument("--remote", help="Remote public ledger URL (default: $AGENT_LEDGER_REMOTE)")
+    p_who.add_argument(
+        "--remote-only", action="store_true", help="Bypass local cache and query the remote ledger"
+    )
+    p_who.add_argument(
+        "--include-envelope", action="store_true", help="Include raw DSSE envelope in --json output"
+    )
     p_who.add_argument("--json", action="store_true")
     p_who.set_defaults(func=_cmd_who)
 
     p_att = sub.add_parser(
-        "attest", help="Record a generic tool-agnostic attestation (e.g. linear:comment:<id>)"
+        "attest",
+        help="Sign and record an opaque attestation (e.g. linear:comment:id)",
     )
     p_att.add_argument("subject_uri", help="Canonical opaque URI, e.g. linear:issue:ENG-42")
-    p_att.add_argument(
-        "--kind",
-        required=True,
-        help="Free-form kind, e.g. linear.issue, linear.comment, slack.message",
-    )
-    p_att.add_argument("--namespace", help="Local grouping label (defaults to URI prefix)")
-    p_att.add_argument("--title")
-    p_att.add_argument("--url")
     p_att.add_argument("--alias-of", help="Previous canonical subject URI superseded by this one")
-    p_att.add_argument("--ext", action="append", help="Extra key=value metadata")
+    p_att.add_argument("--ext", action="append", help="Extra key=value public metadata")
+    p_att.add_argument("--signing-key", help="Path to SSH signing key")
     p_att.add_argument("--session", help="Session ID (when not inside an agent shell)")
-    p_att.add_argument("--agent", help="Agent name (when not inside an agent shell)")
-    p_att.add_argument("--name", help="Human-friendly agent identity, e.g. steve")
-    p_att.add_argument("--model")
     p_att.add_argument("--json", action="store_true")
     p_att.set_defaults(func=_cmd_attest)
 
-    p_sync = sub.add_parser(
-        "sync", help="Sign pending local artifacts with SSH and publish to a public ledger"
-    )
+    p_sync = sub.add_parser("sync", help="Flush unsynced DSSE entries from the local outbox")
     p_sync.add_argument("--remote", help="Remote ledger URL (default: $AGENT_LEDGER_REMOTE)")
-    p_sync.add_argument("--signing-key", help="Path to SSH signing key")
-    p_sync.add_argument(
-        "--principal", help="Principal identity, e.g. github:mattrobenolt or ssh:SHA256:..."
-    )
     p_sync.add_argument("--limit", type=int, default=100)
     p_sync.add_argument("--quiet", action="store_true")
     p_sync.add_argument("--json", action="store_true")
     p_sync.set_defaults(func=_cmd_sync)
 
-    p_recent = sub.add_parser("recent", help="List recent local agent-created artifacts")
-    p_recent.add_argument("--kind")
-    p_recent.add_argument("--repo", help="Substring filter on repo/namespace")
+    p_recent = sub.add_parser("recent", help="List recent locally cached entries")
     p_recent.add_argument("--limit", type=int, default=20)
     p_recent.add_argument("--json", action="store_true")
     p_recent.set_defaults(func=_cmd_recent)
@@ -790,18 +707,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_sess.add_argument("--json", action="store_true")
     p_sess.set_defaults(func=_cmd_session)
 
-    p_ver = sub.add_parser(
-        "verify", help="Independently verify a DSSE entry's signature and principal key ownership"
-    )
-    p_ver.add_argument("entry", help="Entry ID (64-hex) or path to a local DSSE JSON file")
-    p_ver.add_argument("--remote", help="Remote public ledger URL (default: $AGENT_LEDGER_REMOTE)")
-    p_ver.add_argument("--json", action="store_true")
-    p_ver.set_defaults(func=_cmd_verify)
-
-    p_sessions = sub.add_parser("sessions", help="List recorded agent sessions")
+    p_sessions = sub.add_parser("sessions", help="List locally cached agent sessions")
     p_sessions.add_argument("--limit", type=int, default=20)
     p_sessions.add_argument("--json", action="store_true")
     p_sessions.set_defaults(func=_cmd_sessions)
+
+    p_ver = sub.add_parser(
+        "verify", help="Independently verify a DSSE entry's signature and optional GitHub key"
+    )
+    p_ver.add_argument("entry", help="Entry ID (64-hex) or path to a local DSSE JSON file")
+    p_ver.add_argument("--remote", help="Remote public ledger URL (default: $AGENT_LEDGER_REMOTE)")
+    p_ver.add_argument("--github-user", help="Verify signing key belongs to this GitHub username")
+    p_ver.add_argument("--json", action="store_true")
+    p_ver.set_defaults(func=_cmd_verify)
 
     p_blame = sub.add_parser("blame", help="git blame annotated with agent session attribution")
     p_blame.add_argument("file")
@@ -814,14 +732,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_serve = sub.add_parser("serve", help="Run a local reference public ledger HTTP server")
     p_serve.add_argument("--host", default="127.0.0.1")
     p_serve.add_argument("--port", type=int, default=8787)
-    p_serve.add_argument("--db", default="~/.local/share/agent-ledger/public-server.db")
+    p_serve.add_argument("--db", default="~/.local/state/agent-ledger/public-server.db")
     p_serve.set_defaults(func=_cmd_serve)
 
     p_doc = sub.add_parser("doctor", help="Check signing key, principal, local DB, and remote")
     p_doc.add_argument("--json", action="store_true")
     p_doc.set_defaults(func=_cmd_doctor)
 
-    p_status = sub.add_parser("status", help="Show ledger status and active environment")
+    p_status = sub.add_parser("status", help="Show local cache status and active environment")
     p_status.add_argument("--json", action="store_true")
     p_status.set_defaults(func=_cmd_status)
 

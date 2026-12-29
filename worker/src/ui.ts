@@ -1,6 +1,6 @@
 /**
- * Minimal public web explorer for Agent Ledger (DSSE + in-toto v1).
- * Hashes lookup inputs client-side with WebCrypto SHA-256 before hitting /api/v1/index/retrieve.
+ * Minimal public web explorer for Agent Ledger (opaque DSSE + in-toto v1).
+ * Stores and renders only opaque hashes, session GUIDs, and key fingerprints.
  */
 
 export const EXPLORER_HTML = `<!doctype html>
@@ -20,7 +20,6 @@ export const EXPLORER_HTML = `<!doctype html>
   button { padding:10px 16px; background:var(--accent); color:#0d1117; border:0; border-radius:6px; font:inherit; font-weight:600; cursor:pointer; }
   .card { background:var(--card); border:1px solid var(--border); border-radius:6px; padding:12px 14px; margin-bottom:10px; }
   .row { display:flex; justify-content:space-between; gap:12px; flex-wrap:wrap; }
-  .tag { display:inline-block; padding:1px 6px; border:1px solid var(--border); border-radius:4px; color:var(--accent); font-size:12px; }
   .muted { color:var(--muted); font-size:12px; }
   a { color:var(--accent); text-decoration:none; }
   a:hover { text-decoration:underline; }
@@ -30,7 +29,7 @@ export const EXPLORER_HTML = `<!doctype html>
 <body>
 <main>
   <h1>Agent Ledger</h1>
-  <p class="sub">Public blind-indexed DSSE / in-toto attribution log. Paste a commit SHA, GitHub URL, owner/repo#num, or opaque URI (hashed locally in your browser).</p>
+  <p class="sub">Opaque, blind-indexed DSSE / in-toto attribution log. Paste a commit SHA, GitHub URL, owner/repo#num, or subject URI (hashed locally in your browser).</p>
   <form id="lookup">
     <input id="q" placeholder="commit SHA, https://github.com/owner/repo/pull/42, or linear:issue:ENG-12" />
     <button type="submit">Lookup</button>
@@ -70,16 +69,13 @@ async function candidateHashes(raw) {
 
 function renderCard(entry) {
   const stmt = JSON.parse(atob(entry.envelope.payload));
-  const p = stmt.predicate, a = p.actor;
+  const p = stmt.predicate;
   const subj = (stmt.subject[0] && stmt.subject[0].digest && stmt.subject[0].digest.sha256) || "";
-  const who = a.name ? a.name + " (" + a.agent + ")" : a.agent;
   return '<div class="card">' +
-    '<div class="row"><div><span class="tag">' + p.kind + '</span> <strong>' + who + '</strong> ' +
-    (a.model ? '<span class="muted">' + a.model + '</span>' : '') + '</div>' +
+    '<div class="row"><div><strong>session <a href="#session=' + encodeURIComponent(p.session) + '">' + p.session + '</a></strong></div>' +
     '<div class="muted">' + p.ts + '</div></div>' +
-    '<div class="muted" style="margin-top:6px">principal: <a href="#principal=' + encodeURIComponent(a.principal) + '">' + a.principal + '</a> · ' +
-    'session: <a href="#session=' + encodeURIComponent(a.session) + '">' + a.session.slice(0, 8) + '</a> · ' +
-    'subject: ' + subj.slice(0, 16) + '… · <a href="/api/v1/log/entries/' + entry.id + '">dsse</a></div></div>';
+    '<div class="muted" style="margin-top:6px">subject: ' + subj.slice(0, 20) + '… · ' +
+    'entry: <a href="/api/v1/log/entries/' + entry.id + '">' + entry.id.slice(0, 12) + '</a></div></div>';
 }
 
 async function loadStream() {
@@ -89,10 +85,6 @@ async function loadStream() {
     const s = decodeURIComponent(hash.slice(9));
     title = "Session " + s;
     res = await fetch("/api/v1/index/retrieve", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ session: s }) });
-  } else if (hash.startsWith("#principal=")) {
-    const pr = decodeURIComponent(hash.slice(11));
-    title = "Principal " + pr;
-    res = await fetch("/api/v1/index/retrieve", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ principal: pr }) });
   } else {
     res = await fetch("/api/v1/log/recent?limit=30");
   }

@@ -1,4 +1,4 @@
-"""DSSE + in-toto Statement v1 protocol helpers."""
+"""DSSE + in-toto Statement v1 protocol helpers (opaque public predicate)."""
 
 from __future__ import annotations
 
@@ -117,18 +117,13 @@ def candidate_subject_hashes(target: str) -> list[str]:
 def build_statement(
     *,
     subject_uri: str,
-    kind: str,
-    principal: str,
-    agent: str,
     session_id: str,
     ts: str,
-    agent_name: str | None = None,
-    model: str | None = None,
     alias_uris: list[str] | None = None,
     alias_of_uri: str | None = None,
     ext: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Build an in-toto Statement v1 with blind-hashed subjects."""
+    """Build an opaque in-toto Statement v1 containing only blind hashes and a session GUID."""
     subjects: list[dict[str, Any]] = [
         {"name": "primary", "digest": {"sha256": subject_hash(subject_uri)}}
     ]
@@ -139,19 +134,8 @@ def build_statement(
             seen.add(h)
             subjects.append({"name": "alias", "digest": {"sha256": h}})
 
-    actor: dict[str, Any] = {
-        "principal": principal,
-        "agent": agent,
-        "session": session_id,
-    }
-    if agent_name:
-        actor["name"] = agent_name
-    if model:
-        actor["model"] = model
-
     predicate: dict[str, Any] = {
-        "kind": kind,
-        "actor": actor,
+        "session": session_id,
         "ts": ts,
     }
     if alias_of_uri:
