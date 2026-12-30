@@ -169,6 +169,7 @@ Settings live in `~/.config/colophon/config.toml` (managed via `colo config set 
 - **Claude Code plugin** (`extensions/claude/`): `SessionStart` + `PostToolUse` hooks and `SKILL.md`.
 - **Codex wrapper** (`extensions/codex/`): `codex-colo` launcher and `AGENTS.md` snippet.
 - **Neovim & Lazygit** (`extensions/neovim/`, `extensions/lazygit/`): inline blame virtual text, `:ColophonOpen`, and commit popup/resume bindings.
+- **Pi Roam plugin** (`extensions/pi-roam/`): gives a Pi Roam session's shells `PI_ROAM_SESSION_ID`, `COLOPHON_AGENT=pi-roam` and the shims on `PATH`, so its agents' commits and PR/issue writes are attested. Install with `pi-roam plugin install git:github.com/mattrobenolt/colophon`.
 
 ## Protocol and security
 
@@ -184,7 +185,7 @@ See [docs/SPEC.md](docs/SPEC.md) for the wire protocol and [docs/THREAT_MODEL.md
 - `cli/` — Python `colo` CLI and prototype `git`/`gh` shims (`uv` + `click` + `rich` + `pyrage`).
 - `worker/` — Cloudflare Worker service (`LedgerDO` SQLite index, R2 immutable archive, WebCrypto verifier, interactive demo UI).
 - `action/` — reusable GitHub Action verifier for PRs and issues.
-- `extensions/` — integrations for Chrome/Firefox (`browser/`), Claude Code (`claude/`), and Codex (`codex/`).
+- `extensions/` — integrations for Chrome/Firefox (`browser/`), Claude Code (`claude/`), Codex (`codex/`), and Pi Roam (`pi-roam/`, the `matt.colophon` plugin listed in the root `package.json`'s `chord.plugins`).
 - `.pi/extensions/` — local pi extension for dogfooding.
 - `nix/` — Nix package derivation (`packages.default`, `overlays.default`).
 

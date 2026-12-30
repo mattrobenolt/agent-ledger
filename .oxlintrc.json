@@ -19,5 +19,5 @@
     "builtin": true,
     "node": true
   },
-  "ignorePatterns": ["**/node_modules/**", "**/build/**", "**/dist/**"]
+  "ignorePatterns": ["**/node_modules/**", "**/build/**", "**/dist/**", "**/extensions/pi-roam/**"]
 }

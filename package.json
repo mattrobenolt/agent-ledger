@@ -1,0 +1,8 @@
+{
+  "private": true,
+  "chord": {
+    "plugins": [
+      "extensions/pi-roam"
+    ]
+  }
+}

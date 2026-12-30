@@ -5,5 +5,5 @@
   "trailingComma": "all",
   "arrowParens": "always",
   "sortPackageJson": false,
-  "ignorePatterns": ["**/node_modules/**", "**/build/**", "**/dist/**"]
+  "ignorePatterns": ["**/node_modules/**", "**/build/**", "**/dist/**", "**/extensions/pi-roam/**"]
 }
