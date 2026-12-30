@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
+import shutil
 import subprocess
 import sys
 import urllib.error
 import urllib.request
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .config import get_bool_setting, get_str_setting
@@ -139,16 +142,38 @@ def verify_entry_offline(
     }
 
 
+def _background_sync_cmd() -> list[str]:
+    """Build a command that can invoke `colo sync --quiet` even under Nix Python wrappers.
+
+    Under Nix `buildPythonApplication`, `sys.executable` is a bare Python interpreter
+    without `colophon` on `sys.path`; `site.addsitedir(...)` lives inside the `colo`
+    entrypoint script (`sys.argv[0]` or `colo` on PATH).
+    """
+    argv0 = Path(sys.argv[0]) if sys.argv and sys.argv[0] else None
+    if (
+        argv0
+        and argv0.name in ("colo", ".colo-wrapped")
+        and argv0.is_file()
+        and os.access(argv0, os.X_OK)
+    ):
+        return [str(argv0), "sync", "--quiet"]
+    found = shutil.which("colo")
+    if found:
+        return [found, "sync", "--quiet"]
+    return [sys.executable, "-m", "colophon.cli", "sync", "--quiet"]
+
+
 def spawn_background_sync() -> None:
     if not default_remote_url():
         return
     if not get_bool_setting("auto_sync", "COLOPHON_AUTO_SYNC", default=True):
         return
+    stderr_target = None if os.environ.get("COLOPHON_DEBUG") == "1" else subprocess.DEVNULL
     with contextlib.suppress(OSError):
         subprocess.Popen(
-            [sys.executable, "-m", "colophon.cli", "sync", "--quiet"],
+            _background_sync_cmd(),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            stderr=stderr_target,
             start_new_session=True,
         )

@@ -1151,3 +1151,21 @@ def test_pi_roam_runtime_module(harness: Harness, tmp_path: Path) -> None:
     )
     assert opened["agent"] == "pi-roam"
     assert opened["command"][-1] == f"https://roam.example.test/sessions/{roam_sid}"
+
+
+def test_background_sync_cmd_uses_nix_wrapper_not_bare_python(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under Nix, sys.executable cannot import colophon; background sync must invoke `colo`."""
+    from colophon.core.sync import _background_sync_cmd  # noqa: PLC0415
+
+    fake_colo = tmp_path / "colo"
+    fake_colo.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    fake_colo.chmod(0o755)
+
+    monkeypatch.setattr(sys, "argv", [str(fake_colo), "_shim", "git", "commit"])
+    assert _background_sync_cmd() == [str(fake_colo), "sync", "--quiet"]
+
+    monkeypatch.setattr(sys, "argv", ["/nonexistent/python", "-m", "colophon.cli"])
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert _background_sync_cmd() == [str(fake_colo), "sync", "--quiet"]
