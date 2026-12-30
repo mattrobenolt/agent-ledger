@@ -1,7 +1,7 @@
 {
 	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
 	"name": "matt.colophon",
-	"version": "0.1.0",
+	"version": "0.2.0",
 	"title": "Colophon",
 	"description": "Colophon provenance for Pi Roam sessions: gives a session's shells PI_ROAM_SESSION_ID, COLOPHON_AGENT and the colophon shims on PATH, so git commits and gh PR/issue writes are attested and sealed."
 }

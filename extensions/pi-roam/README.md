@@ -18,11 +18,13 @@ synced, and `colo who <ref>` finds it.
 The plugin's folder is this one (`extensions/pi-roam`); the repository's root `package.json` lists it under
 `chord.plugins` so Pi Roam finds it there.
 
-## Scope
+## Remote machines
 
-The env is set in the session's worker process, so it reaches commands on the machine the Pi runs on. Commands on
-remote machines (SSH hosts, pi-env daemons) take the remote login shell's env, so the shims there do not see
-`PI_ROAM_SESSION_ID` yet.
+On this device the env is set in the session's worker process. On a remote machine (SSH host, pi-env daemon) a
+command runs with the daemon's login-shell env instead, so the plugin wraps the `bash` tool: every command's exec env
+gets `PI_ROAM_SESSION_ID` and `COLOPHON_AGENT`, plus `BASH_ENV` pointing at `~/.local/share/colophon/pi-roam-env.sh`
+written on that machine once per env, which puts the colophon shims dir on `PATH`. (The daemon runs command strings
+with bash, which reads `BASH_ENV`; a host that falls back to `sh` does not.)
 
 ## Develop
 
