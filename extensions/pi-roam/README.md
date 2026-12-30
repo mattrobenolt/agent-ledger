@@ -22,9 +22,8 @@ The plugin's folder is this one (`extensions/pi-roam`); the repository's root `p
 
 On this device the env is set in the session's worker process. On a remote machine (SSH host, pi-env daemon) a
 command runs with the daemon's login-shell env instead, so the plugin wraps the `bash` tool: every command's exec env
-gets `PI_ROAM_SESSION_ID` and `COLOPHON_AGENT`, plus `BASH_ENV` pointing at `~/.local/share/colophon/pi-roam-env.sh`
-written on that machine once per env, which puts the colophon shims dir on `PATH`. (The daemon runs command strings
-with bash, which reads `BASH_ENV`; a host that falls back to `sh` does not.)
+gets `PI_ROAM_SESSION_ID`, `COLOPHON_AGENT` and a `PATH` with `~/.local/share/colophon/shims` ahead of the machine's
+own. The machine's `PATH` is read once per env by a probe command; the daemon merges the exec env over its own.
 
 ## Develop
 

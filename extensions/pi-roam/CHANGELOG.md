@@ -1,10 +1,17 @@
+## [0.2.1]
+
+### Fixed
+
+- Remote machines: put the colophon shims dir on `PATH` by reading the machine's `PATH` with a probe command and
+  setting it in the exec env, instead of `BASH_ENV` (bash ignores `BASH_ENV` when `SSH_CLIENT` is set and bash was
+  built with ssh-session support, as NixOS's is).
+
 ## [0.2.0]
 
 ### Added
 
 - Remote machines (SSH hosts, pi-env daemons): the bash tool is wrapped so every command's exec env gets
-  `PI_ROAM_SESSION_ID` and `COLOPHON_AGENT`, plus `BASH_ENV` pointing at a small script written on the machine (once
-  per env) that puts the colophon shims dir on `PATH`.
+  `PI_ROAM_SESSION_ID`, `COLOPHON_AGENT` and the colophon shims dir ahead of the machine's `PATH`.
 
 ## [0.1.0]
 

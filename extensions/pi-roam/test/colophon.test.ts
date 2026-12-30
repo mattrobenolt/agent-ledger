@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import type { Context } from "@earendil-works/pi-roam/v1";
 import type { ToolExecutionApi } from "@earendil-works/pi-roam/v1/worker";
-import { BASH_ENV_SCRIPT, colophonEnv, shimDir, withColophon } from "../colophon.ts";
+import { colophonEnv, shimDir, withColophon } from "../colophon.ts";
 
 const TOUCHED = ["XDG_DATA_HOME", "PATH", "PI_ROAM_SESSION_ID", "COLOPHON_AGENT"] as const;
 
@@ -50,31 +50,38 @@ test("shims installed: session id, agent and the shims dir first on PATH, once",
 	});
 });
 
-/** A fake ExecutionEnv recording its exec calls and written files; other members are not used. */
-function fakeEnv(id: string) {
-	const execs: { command: unknown; options: { env?: Record<string, string> } | undefined }[] = [];
-	const files = new Map<string, string>();
+type FakeOptions = {
+	env?: Record<string, string>;
+	onOutput?: (text: string, context: unknown, info: { stream: "stdout" | "stderr" }) => void;
+};
+
+/** A fake ExecutionEnv answering the PATH probe and recording its exec calls; other members are not used. */
+function fakeEnv(id: string, path: string) {
+	const execs: { command: unknown; options: FakeOptions | undefined }[] = [];
+	let probes = 0;
 	const env = {
 		id,
 		cwd: "/work",
-		absolutePath: async (path: string) => ({ ok: true, value: path === "~" ? "/home/tester" : path }),
+		absolutePath: async (p: string) => ({ ok: true, value: p === "~" ? "/home/tester" : p }),
 		joinPath: async (parts: string[]) => ({ ok: true, value: parts.join("/") }),
-		createDir: async () => ({ ok: true, value: undefined }),
-		writeFile: async (path: string, content: string) => {
-			files.set(path, content);
-			return { ok: true, value: undefined };
-		},
-		exec: async (command: unknown, options: { env?: Record<string, string> } | undefined) => {
+		exec: async (command: unknown, options: FakeOptions | undefined, context: unknown) => {
+			if (command === 'printf %s "$PATH"') {
+				probes += 1;
+				options?.onOutput?.(path, context, { stream: "stdout" });
+				return { ok: true, value: { exitCode: 0 } };
+			}
 			execs.push({ command, options });
 			return { ok: true, value: { exitCode: 0 } };
 		},
 	};
-	return { env, execs, files };
+	return { env, execs, probes: () => probes };
 }
 
-test("wrapped bash exec adds the session env and BASH_ENV to the command's env", async () => {
+const SHIMS = "/home/tester/.local/share/colophon/shims";
+
+test("wrapped bash exec adds the session env and the shims ahead of the machine's PATH", async () => {
 	colophonEnv("session-remote");
-	const { env, execs, files } = fakeEnv("test-env-1");
+	const { env, execs, probes } = fakeEnv("test-env-1", "/usr/bin:/bin");
 	const api = withColophon({ env } as unknown as ToolExecutionApi);
 	assert.equal(api.env?.id, "test-env-1", "other env members pass through");
 	const context = {} as Context;
@@ -84,9 +91,15 @@ test("wrapped bash exec adds the session env and BASH_ENV to the command's env",
 		FOO: "1",
 		PI_ROAM_SESSION_ID: "session-remote",
 		COLOPHON_AGENT: "pi-roam",
-		BASH_ENV: "/home/tester/.local/share/colophon/pi-roam-env.sh",
+		PATH: `${SHIMS}:/usr/bin:/bin`,
 	});
-	assert.equal(files.get("/home/tester/.local/share/colophon/pi-roam-env.sh"), BASH_ENV_SCRIPT);
 	await api.env?.exec("echo again", undefined, context);
-	assert.equal(files.size, 1, "the bash-env file is written once");
+	assert.equal(probes(), 1, "the PATH probe runs once per env");
+});
+
+test("a PATH with the shims dir already on it is left as it is", async () => {
+	const { env, execs } = fakeEnv("test-env-2", `${SHIMS}:/usr/bin`);
+	const api = withColophon({ env } as unknown as ToolExecutionApi);
+	await api.env?.exec("echo hi", undefined, {} as Context);
+	assert.equal(execs[0]?.options?.env?.PATH, undefined);
 });

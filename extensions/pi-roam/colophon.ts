@@ -7,8 +7,9 @@
 //
 // Remote machines (SSH hosts, pi-env daemons): a command runs with the daemon's login-shell env, not the worker's
 // process.env, so the extension wraps the bash tool and gives every command's exec options the session env
-// (ShellExecOptions.env is merged over the daemon's env), plus BASH_ENV pointing at a small script written on the
-// machine (once per env) that puts the colophon shims dir on PATH for the bash the command runs in.
+// (ShellExecOptions.env is merged over the daemon's env) and a PATH with the colophon shims dir ahead of the machine's
+// own; the machine's PATH is read once per env by a probe command. (BASH_ENV would be the other way to put the shims
+// on PATH, but bash ignores it when SSH_CLIENT is set and bash was built with ssh-session support, as NixOS's is.)
 //
 // The prompt section tells the agents provenance is active.
 
@@ -36,7 +37,7 @@ export function shimDir(): string {
 	return join(data, "colophon", "shims");
 }
 
-/** Give this session's shells the colophon env: this device's process.env, and the wrapped bash tool's remote env. */
+/** Give this session's shells the colophon env: this device's process.env, and the wrapped bash tool's exec env. */
 export function colophonEnv(session: string): void {
 	activeSession = session;
 	if (!existsSync(shimDir())) return;
@@ -51,56 +52,55 @@ const COLOPHON_TEXT =
 	"automatically attested and sealed (the colophon shims are on PATH, PI_ROAM_SESSION_ID is set). " +
 	"`colo who <ref>` looks up provenance for a commit, PR or issue.";
 
-/** The bash-env file's name, in `~/.local/share/colophon` on the machine that runs the command. */
-const BASH_ENV_FILE = "pi-roam-env.sh";
+type ExecOptions = Parameters<ExecutionEnv["exec"]>[1];
+type ExecResult = Awaited<ReturnType<ExecutionEnv["exec"]>>;
 
-/** What BASH_ENV sources: the colophon shims dir ahead of PATH, when it is not there already. */
-export const BASH_ENV_SCRIPT = `# Written by Colophon's Pi Roam plugin (matt.colophon): put the colophon shims dir on PATH.
-_colophon_shims="\${XDG_DATA_HOME:-$HOME/.local/share}/colophon/shims"
-case ":$PATH:" in
-  *":$_colophon_shims:"*) ;;
-  *) PATH="$_colophon_shims:$PATH"; export PATH ;;
-esac
-unset _colophon_shims
-`;
+/** The PATH of each env (by FileSystem id), read once by a probe command; `null` when it could not be read. */
+const envPaths = new Map<string, string | null>();
 
-/** The bash-env file's path on each env (by FileSystem id), once written. */
-const bashEnvFiles = new Map<string, string>();
-
-/** The bash-env file on `env`, writing it once; `null` when it cannot be written. */
-async function bashEnvOf(env: ExecutionEnv, context: Context): Promise<string | null> {
-	const known = bashEnvFiles.get(env.id);
+/** The machine's own PATH, read by running a command there without any env of ours. */
+async function pathOf(env: ExecutionEnv, context: Context): Promise<string | null> {
+	const known = envPaths.get(env.id);
 	if (known !== undefined) return known;
-	const home = await env.absolutePath("~", context);
-	if (!home.ok) return null;
-	const dir = await env.joinPath([home.value, ".local", "share", "colophon"], context);
-	if (!dir.ok) return null;
-	const made = await env.createDir(dir.value, { recursive: true }, context);
-	if (!made.ok) return null;
-	const file = await env.joinPath([dir.value, BASH_ENV_FILE], context);
-	if (!file.ok) return null;
-	const wrote = await env.writeFile(file.value, BASH_ENV_SCRIPT, context);
-	if (!wrote.ok) return null;
-	bashEnvFiles.set(env.id, file.value);
-	return file.value;
+	let text = "";
+	const result = await env.exec(
+		'printf %s "$PATH"',
+		{
+			cwd: env.cwd,
+			onOutput: (chunk, _context, info) => {
+				if (info.stream === "stdout") text += chunk;
+			},
+		},
+		context,
+	);
+	if (!result.ok || result.value.exitCode !== 0 || text === "") return null;
+	envPaths.set(env.id, text);
+	return text;
 }
 
-type ExecOptions = Parameters<ExecutionEnv["exec"]>[1];
+/** The colophon shims directory on `env`'s machine (`~/.local/share/colophon/shims`), or `null`. */
+async function shimDirOf(env: ExecutionEnv, context: Context): Promise<string | null> {
+	const home = await env.absolutePath("~", context);
+	if (!home.ok) return null;
+	const dir = await env.joinPath([home.value, ".local", "share", "colophon", "shims"], context);
+	return dir.ok ? dir.value : null;
+}
 
-/** Runs a command with the session env and BASH_ENV added to its exec options. */
+/** Runs a command with the session env and the shims on PATH added to its exec options. */
 async function execWithColophon(
 	env: ExecutionEnv,
 	command: Parameters<ExecutionEnv["exec"]>[0],
 	options: ExecOptions,
 	context: Context,
-) {
+): Promise<ExecResult> {
 	const extra: Record<string, string> = {};
 	if (activeSession !== undefined) {
 		extra.PI_ROAM_SESSION_ID = activeSession;
 		extra.COLOPHON_AGENT = "pi-roam";
 	}
-	const bashEnv = await bashEnvOf(env, context);
-	if (bashEnv !== null) extra.BASH_ENV = bashEnv;
+	const path = await pathOf(env, context);
+	const shims = await shimDirOf(env, context);
+	if (path !== null && shims !== null && !path.split(":").includes(shims)) extra.PATH = `${shims}:${path}`;
 	return env.exec(command, { ...options, env: { ...options?.env, ...extra } }, context);
 }
 
