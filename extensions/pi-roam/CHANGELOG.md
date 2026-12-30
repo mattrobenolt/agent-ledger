@@ -1,3 +1,10 @@
+## [0.3.0]
+
+### Added
+
+- `PI_ROAM_SESSION_URL` (`http://localhost:<port>/at/w/<session>`, the port from the Pi's `port.json`): colophon
+  records carry the session's page, and `colo open` opens it.
+
 ## [0.2.1]
 
 ### Fixed

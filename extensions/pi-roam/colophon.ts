@@ -13,7 +13,7 @@
 //
 // The prompt section tells the agents provenance is active.
 
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { Context } from "@earendil-works/pi-roam/v1";
@@ -31,18 +31,41 @@ import { colophonPlugin } from "./plugin.ts";
 /** The session whose worker this is, while its colophon env is in force. */
 let activeSession: string | undefined;
 
+/** The Pi page's address for the session, when its port is known. */
+let activeSessionUrl: string | undefined;
+
 /** The colophon shims directory (`$XDG_DATA_HOME/colophon/shims`, `~/.local/share/colophon/shims` by default). */
 export function shimDir(): string {
 	const data = process.env.XDG_DATA_HOME || join(homedir(), ".local", "share");
 	return join(data, "colophon", "shims");
 }
 
+/**
+ * The session's page in this Pi: `http://localhost:<port>/at/w/<session>`. The port is the Pi's own `port.json`, two
+ * folders above the worker's private directory (`.../pis/<pi>/workers/<session>`). `undefined` when it can't be read.
+ */
+export function sessionUrlOf(workerDir: string, session: string): string | undefined {
+	try {
+		const { port } = JSON.parse(readFileSync(join(workerDir, "..", "..", "port.json"), "utf8")) as {
+			port?: unknown;
+		};
+		if (typeof port === "number" && Number.isInteger(port) && port > 0 && port <= 65535) {
+			return `http://localhost:${port}/at/w/${session}`;
+		}
+	} catch {
+		// No port.json (or unreadable): no session link.
+	}
+	return undefined;
+}
+
 /** Give this session's shells the colophon env: this device's process.env, and the wrapped bash tool's exec env. */
-export function colophonEnv(session: string): void {
+export function colophonEnv(session: string, sessionUrl?: string): void {
 	activeSession = session;
+	activeSessionUrl = sessionUrl;
 	if (!existsSync(shimDir())) return;
 	process.env.PI_ROAM_SESSION_ID = session;
 	process.env.COLOPHON_AGENT = "pi-roam";
+	if (sessionUrl !== undefined) process.env.PI_ROAM_SESSION_URL = sessionUrl;
 	const parts = (process.env.PATH ?? "").split(":").filter(Boolean);
 	if (parts[0] !== shimDir()) process.env.PATH = [shimDir(), ...parts.filter((part) => part !== shimDir())].join(":");
 }
@@ -97,6 +120,7 @@ async function execWithColophon(
 	if (activeSession !== undefined) {
 		extra.PI_ROAM_SESSION_ID = activeSession;
 		extra.COLOPHON_AGENT = "pi-roam";
+		if (activeSessionUrl !== undefined) extra.PI_ROAM_SESSION_URL = activeSessionUrl;
 	}
 	const path = await pathOf(env, context);
 	const shims = await shimDirOf(env, context);

@@ -1,9 +1,11 @@
 # Colophon
 
 Colophon provenance for [Pi Roam](https://pi.dev) sessions. When a session's worker starts, the plugin gives its
-shells the colophon env — `PI_ROAM_SESSION_ID` (the session's id), `COLOPHON_AGENT=pi-roam` and the colophon shims
-directory (`$XDG_DATA_HOME/colophon/shims`, `~/.local/share/colophon/shims` by default) first on `PATH` — and adds a
-prompt section telling the agents provenance is active.
+shells the colophon env — `PI_ROAM_SESSION_ID` (the session's id), `COLOPHON_AGENT=pi-roam`, `PI_ROAM_SESSION_URL`
+(the session's page, `http://localhost:<port>/at/w/<session>`, the port from the Pi's `port.json`) and the colophon
+shims directory (`$XDG_DATA_HOME/colophon/shims`, `~/.local/share/colophon/shims` by default) first on `PATH` — and
+adds a prompt section telling the agents provenance is active. Records carry the session's page, so `colo open`
+resumes it.
 
 With that, every `git commit` and `gh pr create` / `gh issue create` / `gh pr merge` a session's agents (and their
 subagents, which share the session's worker) run goes through colophon's shims: the work is attested, sealed and

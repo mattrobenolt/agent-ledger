@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { Context } from "@earendil-works/pi-roam/v1";
 import type { ToolExecutionApi } from "@earendil-works/pi-roam/v1/worker";
-import { colophonEnv, shimDir, withColophon } from "../colophon.ts";
+import { colophonEnv, sessionUrlOf, shimDir, withColophon } from "../colophon.ts";
 
-const TOUCHED = ["XDG_DATA_HOME", "PATH", "PI_ROAM_SESSION_ID", "COLOPHON_AGENT"] as const;
+const TOUCHED = ["XDG_DATA_HOME", "PATH", "PI_ROAM_SESSION_ID", "COLOPHON_AGENT", "PI_ROAM_SESSION_URL"] as const;
 
 /** Runs `body` with the colophon env vars saved and restored, and `XDG_DATA_HOME` in a fresh folder. */
 function withDataHome(body: (data: string) => void): void {
@@ -40,9 +40,10 @@ test("shims installed: session id, agent and the shims dir first on PATH, once",
 	withDataHome((data) => {
 		mkdirSync(join(data, "colophon", "shims"), { recursive: true });
 		process.env.PATH = `/usr/bin:${shimDir()}:/bin`;
-		colophonEnv("session-1");
+		colophonEnv("session-1", "http://localhost:8799/at/w/session-1");
 		assert.equal(process.env.PI_ROAM_SESSION_ID, "session-1");
 		assert.equal(process.env.COLOPHON_AGENT, "pi-roam");
+		assert.equal(process.env.PI_ROAM_SESSION_URL, "http://localhost:8799/at/w/session-1");
 		assert.equal(process.env.PATH, `${shimDir()}:/usr/bin:/bin`);
 		colophonEnv("session-2");
 		assert.equal(process.env.PI_ROAM_SESSION_ID, "session-2");
@@ -80,7 +81,7 @@ function fakeEnv(id: string, path: string) {
 const SHIMS = "/home/tester/.local/share/colophon/shims";
 
 test("wrapped bash exec adds the session env and the shims ahead of the machine's PATH", async () => {
-	colophonEnv("session-remote");
+	colophonEnv("session-remote", "http://localhost:8799/at/w/session-remote");
 	const { env, execs, probes } = fakeEnv("test-env-1", "/usr/bin:/bin");
 	const api = withColophon({ env } as unknown as ToolExecutionApi);
 	assert.equal(api.env?.id, "test-env-1", "other env members pass through");
@@ -91,10 +92,20 @@ test("wrapped bash exec adds the session env and the shims ahead of the machine'
 		FOO: "1",
 		PI_ROAM_SESSION_ID: "session-remote",
 		COLOPHON_AGENT: "pi-roam",
+		PI_ROAM_SESSION_URL: "http://localhost:8799/at/w/session-remote",
 		PATH: `${SHIMS}:/usr/bin:/bin`,
 	});
 	await api.env?.exec("echo again", undefined, context);
 	assert.equal(probes(), 1, "the PATH probe runs once per env");
+});
+
+test("the session's url is read from the Pi's port.json above the worker's directory", () => {
+	const root = mkdtempSync(join(tmpdir(), "colophon-pi-"));
+	const workerDir = join(root, "pis", "default", "workers", "session-1");
+	mkdirSync(workerDir, { recursive: true });
+	assert.equal(sessionUrlOf(workerDir, "session-1"), undefined, "no port.json: no url");
+	writeFileSync(join(root, "pis", "default", "port.json"), JSON.stringify({ port: 8799 }));
+	assert.equal(sessionUrlOf(workerDir, "session-1"), "http://localhost:8799/at/w/session-1");
 });
 
 test("a PATH with the shims dir already on it is left as it is", async () => {

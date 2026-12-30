@@ -4,7 +4,7 @@
 import { contribute, defineFacet } from "@earendil-works/pi-roam/v1";
 import { WorkerRuntime } from "@earendil-works/pi-roam/v1/worker";
 import { HarnessPlugins } from "@earendil-works/pi-roam/v1/worker/harness";
-import { COLOPHON, colophonEnv } from "./colophon.ts";
+import { COLOPHON, colophonEnv, sessionUrlOf } from "./colophon.ts";
 import { colophonPlugin } from "./plugin.ts";
 
 export default defineFacet((host, self) => {
@@ -12,6 +12,7 @@ export default defineFacet((host, self) => {
 	// A registry is read from an object's self (a facet's setup only contributes), so the env comes from a
 	// host-lifetime object of its own.
 	contribute(host, colophonPlugin.id("env"), (part) => {
-		colophonEnv(part.registry(WorkerRuntime).value.session);
+		const runtime = part.registry(WorkerRuntime).value;
+		colophonEnv(runtime.session, sessionUrlOf(runtime.dir, runtime.session));
 	});
 });
