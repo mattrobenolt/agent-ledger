@@ -174,6 +174,14 @@ def render_who(target: str, records: list[dict[str, Any]]) -> None:
             line_suffix = f":{pi_meta['line']}" if pi_meta.get("line") else ""
             tbl.add_row("log", f"[blue]{display_path}{line_suffix}[/blue]")
 
+        roam_meta = _as_dict(local.get("pi_roam"))
+        if local.get("pi_roam_session_file"):
+            display_path = _tilde_path(str(local["pi_roam_session_file"]))
+            line_suffix = f":{roam_meta['line']}" if roam_meta.get("line") else ""
+            tbl.add_row("log", f"[blue]{display_path}{line_suffix}[/blue]")
+        if local.get("pi_roam_session_url"):
+            tbl.add_row("url", f"[blue]{local['pi_roam_session_url']}[/blue]")
+
         for rel in r.get("related") or []:
             rsid = short_session(str(rel.get("session") or ""))
             tbl.add_row(

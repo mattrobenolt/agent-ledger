@@ -13,6 +13,7 @@ from . import git as git_mod
 from . import github as github_mod
 from . import linear as linear_mod
 from . import pi as pi_mod
+from . import pi_roam as pi_roam_mod
 from . import rex as rex_mod
 
 if TYPE_CHECKING:
@@ -58,13 +59,14 @@ class RuntimeModule(Protocol):
         deep_enrich: bool,
         public_only: bool,
         entry_ts: str | None = None,
+        unsealed: dict[str, Any] | None = None,
     ) -> RuntimeEnrichment | None: ...
 
     def metadata(self, ctx: AgentContext) -> dict[str, Any]: ...
 
 
 ARTIFACT_MODULES: list[ArtifactModule] = [git_mod, github_mod, linear_mod]
-RUNTIME_MODULES: list[RuntimeModule] = [pi_mod, claude_mod, codex_mod, rex_mod]
+RUNTIME_MODULES: list[RuntimeModule] = [pi_roam_mod, pi_mod, claude_mod, codex_mod, rex_mod]
 
 
 def resolve_target(target: str) -> tuple[list[str], dict[str, dict[str, Any]]]:

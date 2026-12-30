@@ -79,6 +79,7 @@ def normalize_entry(
         if identity:
             local["signer_identity"] = identity
 
+    unsealed_dict = local.get("unsealed") if isinstance(local.get("unsealed"), dict) else None
     entry_ts = str(pred.get("ts") or "") or None
     runtime_search_dirs: list[str] = []
     for module in RUNTIME_MODULES:
@@ -88,6 +89,7 @@ def normalize_entry(
             deep_enrich=deep_enrich,
             public_only=public_only,
             entry_ts=entry_ts,
+            unsealed=unsealed_dict,
         )
         if enrichment is not None:
             local.update(enrichment.local)

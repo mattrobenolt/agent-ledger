@@ -34,8 +34,9 @@ def enrich_entry(
     deep_enrich: bool,
     public_only: bool,
     entry_ts: str | None = None,
+    unsealed: dict[str, Any] | None = None,
 ) -> RuntimeEnrichment | None:
-    del session_id, agent_type, deep_enrich, public_only, entry_ts
+    del session_id, agent_type, deep_enrich, public_only, entry_ts, unsealed
     return None
 
 

@@ -59,6 +59,7 @@ from .modules.github import fetch_github_pubkeys
 from .modules.github import render_shim as render_gh_shim
 from .modules.github import shim_main as gh_shim_main
 from .modules.pi import find_pi_session_file
+from .modules.pi_roam import open_command as pi_roam_open_command
 from .render import (
     console,
     render_doctor,
@@ -1192,11 +1193,15 @@ def open_session(
     raw_ext = rec.get("ext")
     ext: dict[str, Any] = raw_ext if isinstance(raw_ext, dict) else {}
     agent = str(unsealed.get("agent") or ext.get("agent") or "pi")
-    cmd = build_open_command(agent, str(session_id))
+    session_url = local_dict.get("pi_roam_session_url") or unsealed.get("session_url")
+    if agent == "pi-roam" and isinstance(session_url, str) and session_url:
+        cmd = pi_roam_open_command(str(session_id), session_url=session_url)
+    else:
+        cmd = build_open_command(agent, str(session_id))
     if not cmd:
         raise click.ClickException(f"Unsupported agent harness for open: {agent}")
 
-    raw_pi = local_dict.get("pi")
+    raw_pi = local_dict.get("pi") or local_dict.get("pi_roam")
     pi_meta: dict[str, Any] = raw_pi if isinstance(raw_pi, dict) else {}
     cwd = pi_meta.get("cwd")
     rex_block = unsealed.get("rex_block")

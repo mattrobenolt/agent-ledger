@@ -1084,3 +1084,70 @@ def test_gh_stack_submit_and_merge(harness: Harness) -> None:
         assert len(who) >= 1
         assert who[0]["session"] == SESSION_ID
         assert any(r["type"] == "squashed_from" for r in who[0].get("relations", []))
+
+
+def test_pi_roam_runtime_module(harness: Harness, tmp_path: Path) -> None:
+    from colophon.core.context import detect_context  # noqa: PLC0415
+    from colophon.modules import build_open_command  # noqa: PLC0415
+
+    roam_sid = "01a2b5ce-75b6-7442-887a-b5d764291d33"
+
+    # 1. detect_context recognizes COLOPHON_AGENT=pi-roam and PI_ROAM_SESSION_ID.
+    ctx1 = detect_context(
+        {
+            "COLOPHON_SESSION_ID": roam_sid,
+            "COLOPHON_AGENT": "pi-roam",
+            "COLOPHON_MODEL": "anthropic/claude-opus-5-6",
+        }
+    )
+    assert ctx1 is not None
+    assert ctx1.agent == "pi-roam"
+    assert ctx1.session_id == roam_sid
+    assert ctx1.model == "anthropic/claude-opus-5-6"
+
+    ctx2 = detect_context({"PI_ROAM_SESSION_ID": roam_sid})
+    assert ctx2 is not None
+    assert ctx2.agent == "pi-roam"
+    assert ctx2.session_id == roam_sid
+
+    # 2. open_command does NOT fall back to `pi --session` when no Pi Roam URL is configured.
+    assert build_open_command("pi-roam", roam_sid) is None
+
+    # 3. End-to-end commit via git shim with Pi Roam env + transcript + session URL.
+    transcript = tmp_path / f"roam-{roam_sid}.jsonl"
+    transcript.write_text(
+        json.dumps({"type": "session", "cwd": str(harness.repo_dir)})
+        + "\n"
+        + json.dumps(
+            {"type": "model_change", "provider": "anthropic", "modelId": "claude-opus-5-6"}
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (harness.repo_dir / "roam.txt").write_text("from pi roam\n", encoding="utf-8")
+    harness.run(["git", "add", "roam.txt"], agent=False)
+    roam_env = {
+        "COLOPHON_AGENT": "pi-roam",
+        "COLOPHON_SESSION_ID": roam_sid,
+        "COLOPHON_MODEL": "anthropic/claude-opus-5-6",
+        "PI_ROAM_TRANSCRIPT": str(transcript),
+        "PI_ROAM_URL": "https://roam.example.test",
+    }
+    harness.run(["git", "commit", "-m", "pi roam commit"], agent=False, extra=roam_env)
+    sha = harness.run(["git", "rev-parse", "HEAD"], agent=False).stdout.strip()
+
+    who = json.loads(harness.run(["colo", "who", sha, "--json"], agent=False).stdout)
+    assert len(who) == 1
+    rec = who[0]
+    assert rec["session"] == roam_sid
+    assert rec["local"]["unsealed"]["agent"] == "pi-roam"
+    assert rec["local"]["unsealed"]["model"] == "anthropic/claude-opus-5-6"
+    assert rec["local"]["pi_roam_session_file"] == str(transcript)
+    assert rec["local"]["pi_roam"]["cwd"] == str(harness.repo_dir)
+    assert rec["local"]["pi_roam_session_url"] == f"https://roam.example.test/sessions/{roam_sid}"
+
+    opened = json.loads(
+        harness.run(["colo", "open", sha, "--dry-run", "--json"], agent=False).stdout
+    )
+    assert opened["agent"] == "pi-roam"
+    assert opened["command"][-1] == f"https://roam.example.test/sessions/{roam_sid}"

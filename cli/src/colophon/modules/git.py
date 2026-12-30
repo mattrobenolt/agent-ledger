@@ -395,8 +395,8 @@ fi
 export PATH="$_new_path"
 
 if [ "${_COLOPHON_ACTIVE:-}" = "1" ] || ( [ -z "${PI_SESSION_ID:-}" ] \
-  && [ -z "${COLOPHON_SESSION_ID:-}" ] && [ -z "${AGENT_SESSION_ID:-}" ] \
-  && [ -z "${CLAUDE_SESSION_ID:-}" ] ); then
+  && [ -z "${PI_ROAM_SESSION_ID:-}" ] && [ -z "${COLOPHON_SESSION_ID:-}" ] \
+  && [ -z "${AGENT_SESSION_ID:-}" ] && [ -z "${CLAUDE_SESSION_ID:-}" ] ); then
   exec "$REAL_GIT" "$@"
 fi
 

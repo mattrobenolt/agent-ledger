@@ -74,9 +74,14 @@ def detect_context(env: Mapping[str, str] | None = None) -> AgentContext | None:
 
     agent = e.get("AI_AGENT") or e.get("COLOPHON_AGENT") or agent_default or "agent"
     agent_name = e.get("COLOPHON_NAME") or pick("agent_name") or e.get("AGENT_NAME") or None
-    model = pick("model") or e.get("AGENT_MODEL") or None
-    provider = pick("provider") or e.get("AGENT_PROVIDER") or None
-    session_file = pick("session_file") or e.get("AGENT_SESSION_FILE") or None
+    model = pick("model") or e.get("COLOPHON_MODEL") or e.get("AGENT_MODEL") or None
+    provider = pick("provider") or e.get("COLOPHON_PROVIDER") or e.get("AGENT_PROVIDER") or None
+    session_file = (
+        pick("session_file")
+        or e.get("COLOPHON_SESSION_FILE")
+        or e.get("AGENT_SESSION_FILE")
+        or None
+    )
     rex_block = pick("rex_block") or None
     host = socket.gethostname()
     try:

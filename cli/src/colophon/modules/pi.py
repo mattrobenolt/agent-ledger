@@ -118,8 +118,9 @@ def enrich_entry(
     deep_enrich: bool,
     public_only: bool,
     entry_ts: str | None = None,
+    unsealed: dict[str, Any] | None = None,
 ) -> RuntimeEnrichment | None:
-    del deep_enrich
+    del deep_enrich, unsealed
     if public_only or not session_id or agent_type not in (None, "pi"):
         return None
     meta = enrich_session(session_id, entry_ts=entry_ts)
